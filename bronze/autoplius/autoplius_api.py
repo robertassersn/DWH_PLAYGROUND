@@ -29,12 +29,14 @@ SEARCH_URL = ("https://autoplius.lt/skelbimai/naudoti-automobiliai"
 
 LISTINGS_PER_PAGE = 20
 LISTING_WORKERS = 4          # threads overlap network latency; the rate limiter sets the pace
-REQUESTS_PER_SECOND = 2.5    # Cloudflare: ~2.6 req/s sequential was fine; 8 parallel unthrottled got a ~6 min 429 block
-RATE_LIMIT_PAUSE = 60        # seconds every worker waits after a 429
+REQUESTS_PER_SECOND = 1.5    # pace while not blocked; Cloudflare's limit is a request count, not a speed (see README)
+QUIET_FIRST = 390            # after a 429: complete silence first; probing during a block keeps it alive
+PROBE_EVERY = 390            # a failed probe restarts the block, so wait the full quiet period again
+MAX_BLOCK = 3600             # give up on a page if a block lasts longer than this
 
 # Regular result cards only: class="announcement-item ..." (not the promoted "announcement-top-item")
 LISTING_RE = re.compile(
-    r'<a href="(https://autoplius\.lt/skelbimai/[^"]+-(\d+)\.html)"\s+class="announcement-item[ "]'
+    r'href="(https://autoplius\.lt/skelbimai/[^"]+-(\d+)\.html)"\s+class="announcement-item[ "]'
 )
 
 
@@ -50,13 +52,16 @@ def is_retryable(error):
 
 
 class RateLimiter:
-    """Shared across worker threads: spaces request starts evenly and pauses
-    everyone when Cloudflare answers 429."""
+    """Shared across worker threads: spaces request starts evenly, and tracks
+    whether Cloudflare is currently blocking us (429)."""
 
     def __init__(self, per_second: float):
         self.interval = 1.0 / per_second
         self.next_slot = 0.0
         self.lock = threading.Lock()
+        self.probe_lock = threading.Lock()     # while blocked, only the holder sends requests
+        self.blocked_at = None
+        self.probes = 0
 
     def wait(self):
         with self.lock:
@@ -65,9 +70,18 @@ class RateLimiter:
             self.next_slot = slot + self.interval
         time.sleep(max(0.0, slot - now))
 
-    def pause(self, seconds: float):
+    def on_blocked(self):
         with self.lock:
-            self.next_slot = max(self.next_slot, time.monotonic() + seconds)
+            if self.blocked_at is None:
+                self.blocked_at, self.probes = time.monotonic(), 0
+                log.warning("Rate limited (429): silent %ds, then one probe every %ds", QUIET_FIRST, PROBE_EVERY)
+
+    def on_unblocked(self):
+        with self.lock:
+            if self.blocked_at is not None:
+                log.warning("Block lifted after %.1f min (%d probes)",
+                            (time.monotonic() - self.blocked_at) / 60, self.probes)
+                self.blocked_at = None
 
 
 limiter = RateLimiter(REQUESTS_PER_SECOND)
@@ -81,21 +95,41 @@ def _session():
     return _thread_local.session
 
 
+def _wait_out_block(url):
+    """Called while blocked: one thread at a time re-sends its own request every
+    PROBE_EVERY seconds; returns its response once the block has lifted."""
+    with limiter.probe_lock:
+        while limiter.blocked_at is not None:
+            if time.monotonic() - limiter.blocked_at > MAX_BLOCK:
+                raise RuntimeError(f"Blocked for over {MAX_BLOCK // 60} min")
+            first = limiter.probes == 0
+            time.sleep(max(0.0, limiter.blocked_at + QUIET_FIRST - time.monotonic()) if first else PROBE_EVERY)
+            limiter.probes += 1
+            response = _session().get(url, timeout=30)
+            if response.status_code != 429:
+                limiter.on_unblocked()
+                return response
+    return None          # another thread saw the block lift; go back to normal pacing
+
+
 @retry(
     retry=retry_if_exception(is_retryable),
-    stop=stop_after_attempt(6),
-    wait=wait_exponential(multiplier=1, max=10),   # the limiter's pause does the real waiting on 429
+    stop=stop_after_attempt(4),
+    wait=wait_exponential(multiplier=2, max=30),   # connection errors and 5xx; 429 is handled below
     before_sleep=before_sleep_log(log, logging.WARNING),
     reraise=True,
 )
 def get(url):
-    limiter.wait()
-    response = _session().get(url, timeout=30)
-    if response.status_code == 429:
-        retry_after = response.headers.get("Retry-After", "")
-        limiter.pause(int(retry_after) if retry_after.isdigit() else RATE_LIMIT_PAUSE)
-    response.raise_for_status()
-    return response
+    while True:
+        response = _wait_out_block(url) if limiter.blocked_at is not None else None
+        if response is None:
+            limiter.wait()
+            response = _session().get(url, timeout=30)
+            if response.status_code == 429:
+                limiter.on_blocked()
+                continue
+        response.raise_for_status()
+        return response
 
 
 # ---------- endpoints ----------
@@ -138,7 +172,7 @@ def iter_listing_pages(pages, max_workers=LISTING_WORKERS):
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {pool.submit(fetch_listing_page, *p): p for p in pages}
         for i, future in enumerate(as_completed(futures), start=1):
-            page = futures[future]
+            page = futures.pop(future)      # drop the reference so finished pages can be freed
             try:
                 yield page, future.result()
             except Exception as e:
