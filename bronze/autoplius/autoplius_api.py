@@ -30,9 +30,9 @@ SEARCH_URL = ("https://autoplius.lt/skelbimai/naudoti-automobiliai"
 LISTINGS_PER_PAGE = 20
 LISTING_WORKERS = 4          # threads overlap network latency; the rate limiter sets the pace
 REQUESTS_PER_SECOND = 1.5    # pace while not blocked; Cloudflare's limit is a request count, not a speed (see README)
-QUIET_FIRST = 390            # after a 429: complete silence first; probing during a block keeps it alive
-PROBE_EVERY = 390            # a failed probe restarts the block, so wait the full quiet period again
-MAX_BLOCK = 3600             # give up on a page if a block lasts longer than this
+QUIET_FIRST = 390            # after a 429: silence before the first probe (how long a block lasts is unknown)
+MAX_PROBE_GAP = 3600         # gaps between probes double (6.5, 13, 26, 52 min) up to this
+MAX_BLOCK = 4 * 3600         # give up on a page after this; the job resumes on the next run
 
 # Regular result cards only: class="announcement-item ..." (not the promoted "announcement-top-item")
 LISTING_RE = re.compile(
@@ -62,6 +62,7 @@ class RateLimiter:
         self.probe_lock = threading.Lock()     # while blocked, only the holder sends requests
         self.blocked_at = None
         self.probes = 0
+        self.last_probe = 0.0
 
     def wait(self):
         with self.lock:
@@ -74,7 +75,8 @@ class RateLimiter:
         with self.lock:
             if self.blocked_at is None:
                 self.blocked_at, self.probes = time.monotonic(), 0
-                log.warning("Rate limited (429): silent %ds, then one probe every %ds", QUIET_FIRST, PROBE_EVERY)
+                self.last_probe = self.blocked_at
+                log.warning("Rate limited (429): silent, first probe in %d min, then gaps double", QUIET_FIRST // 60)
 
     def on_unblocked(self):
         with self.lock:
@@ -102,13 +104,17 @@ def _wait_out_block(url):
         while limiter.blocked_at is not None:
             if time.monotonic() - limiter.blocked_at > MAX_BLOCK:
                 raise RuntimeError(f"Blocked for over {MAX_BLOCK // 60} min")
-            first = limiter.probes == 0
-            time.sleep(max(0.0, limiter.blocked_at + QUIET_FIRST - time.monotonic()) if first else PROBE_EVERY)
+            gap = min(QUIET_FIRST * 2 ** limiter.probes, MAX_PROBE_GAP)
+            time.sleep(max(0.0, limiter.last_probe + gap - time.monotonic()))
             limiter.probes += 1
+            limiter.last_probe = time.monotonic()
             response = _session().get(url, timeout=30)
             if response.status_code != 429:
                 limiter.on_unblocked()
                 return response
+            log.warning("Probe %d still blocked after %.1f min; next in %d min", limiter.probes,
+                        (time.monotonic() - limiter.blocked_at) / 60,
+                        min(QUIET_FIRST * 2 ** limiter.probes, MAX_PROBE_GAP) // 60)
     return None          # another thread saw the block lift; go back to normal pacing
 
 
