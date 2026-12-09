@@ -30,8 +30,8 @@ SEARCH_URL = ("https://autoplius.lt/skelbimai/naudoti-automobiliai"
 LISTINGS_PER_PAGE = 20
 LISTING_WORKERS = 4          # threads overlap network latency; the rate limiter sets the pace
 REQUESTS_PER_SECOND = 1.5    # pace while not blocked; Cloudflare's limit is a request count, not a speed (see README)
-QUIET_FIRST = 390            # after a 429: silence before the first probe (how long a block lasts is unknown)
-MAX_PROBE_GAP = 3600         # gaps between probes double (6.5, 13, 26, 52 min) up to this
+QUIET_FIRST = 792            # after a 429: silence before the first probe; a clean block cleared within 13.2 min of the last request
+MAX_PROBE_GAP = 3600         # gaps between probes double (13.2, 26, 53 min) up to this
 MAX_BLOCK = 4 * 3600         # give up on a page after this; the job resumes on the next run
 
 # Regular result cards only: class="announcement-item ..." (not the promoted "announcement-top-item")

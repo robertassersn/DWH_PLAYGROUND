@@ -31,11 +31,26 @@ def _table_exists(table):
     return _query("select to_regclass(%s) is not null", (f"autoplius.{table}",))[0][0]
 
 
-def get_latest_job_run_id():
-    """job_run_id of the most recent listing_urls job, or None if it never ran."""
+def get_latest_job_run_id(max_age_hours=None):
+    """job_run_id of the most recent listing_urls job, or None if it never ran.
+
+    With max_age_hours, a job whose last page was fetched longer ago than
+    that counts as finished (None is returned), so a fresh job starts.
+    """
     if not _table_exists("listing_pages"):
         return None
-    return _query("select max(job_run_id) from autoplius.listing_pages")[0][0]
+    job_run_id, last_fetch = _query("""
+        select job_run_id, max(fetched_at)
+        from autoplius.listing_pages
+        group by job_run_id
+        order by job_run_id desc
+        limit 1
+    """)[0]
+    if max_age_hours is not None:
+        too_old = _query("select %s < now() - make_interval(hours => %s)", (last_fetch, max_age_hours))[0][0]
+        if too_old:
+            return None
+    return job_run_id
 
 
 def get_done_pages(job_run_id):
