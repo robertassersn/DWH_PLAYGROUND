@@ -6,7 +6,8 @@ dlt pipeline that loads reference data and listing links from [autoplius.lt](htt
 
 | File | What it holds |
 |---|---|
-| `autoplius_claude.py` | dlt only: the `autoplius` source, its resources, the pipeline and the run block |
+| `autoplius_claude.py` | dlt only: the `autoplius` source, its resources, table hints and the pipeline; running it calls `autoplius_runs.main()` |
+| `autoplius_runs.py` | run logic: which work a run does (`choose_step`), request budgets, chunking and resuming (`run_listing_urls`, `run_listing_details`) |
 | `autoplius_api.py` | everything that talks to autoplius.lt: headers, retries, the shared rate limiter, endpoint fetchers, XML/HTML parsing, the concurrent page fetcher |
 | `autoplius_db.py` | reads from the `autoplius` schema that earlier resources loaded; phone retention cleanup and `listing_details_vw` |
 | `autoplius_parse.py` | HTML parsing of search cards and listing pages (pure functions, tested in `tests/`) |
@@ -107,9 +108,9 @@ Every run ends by deleting expired phone numbers and refreshing `listing_details
 ```python
 import sys
 sys.path.insert(0, r"bronze\autoplius")
-import autoplius_claude as ap
+import autoplius_claude as ap, autoplius_runs as runs
 
-ap.run_listing_urls(ap.create_pipeline())
+runs.run_listing_urls(ap.create_pipeline())
 ```
 
 ## Checking a load

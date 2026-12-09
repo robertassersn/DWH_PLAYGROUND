@@ -1,6 +1,7 @@
 import dlt
 
 import autoplius_claude as ac
+import autoplius_runs as runs
 
 PARSED = {"params": {"Spalva": "Balta"}, "features": ["ABS"], "price_eur": 100, "seller_type": "private",
           "dealer_name": None, "dealer_slug": None, "seller_city": "Vilnius", "identity_verified": True,
@@ -41,39 +42,39 @@ def test_run_caps_requests_and_chunks(monkeypatch):
     def todo(limit=None, schema="autoplius"):
         asked["limit"] = limit
         return [(i, f"u{i}") for i in range(limit)]
-    monkeypatch.setattr(ac.db, "get_detail_todo", todo)
-    monkeypatch.setattr(ac.db, "count_detail_todo", lambda schema="autoplius": 300)
-    monkeypatch.setattr(ac.api, "iter_details", lambda t, **kw: iter([(lid, 200, "ok", PARSED) for lid, _ in t]))
+    monkeypatch.setattr(runs.db, "get_detail_todo", todo)
+    monkeypatch.setattr(runs.db, "count_detail_todo", lambda schema="autoplius": 300)
+    monkeypatch.setattr(runs.api, "iter_details", lambda t, **kw: iter([(lid, 200, "ok", PARSED) for lid, _ in t]))
     pipeline = FakePipeline()
-    left = ac.run_listing_details(pipeline, max_requests=700, chunk_size=200)
+    left = runs.run_listing_details(pipeline, max_requests=700, chunk_size=200)
     assert asked["limit"] == 700
     assert len(pipeline.runs) == 4
     assert left == 300
 
 
 def test_run_stops_when_too_many_empty_pages(monkeypatch):
-    monkeypatch.setattr(ac.db, "get_detail_todo", lambda limit=None, schema="autoplius": [(i, "u") for i in range(400)])
-    monkeypatch.setattr(ac.db, "count_detail_todo", lambda schema="autoplius": 400)
-    monkeypatch.setattr(ac.api, "iter_details",
+    monkeypatch.setattr(runs.db, "get_detail_todo", lambda limit=None, schema="autoplius": [(i, "u") for i in range(400)])
+    monkeypatch.setattr(runs.db, "count_detail_todo", lambda schema="autoplius": 400)
+    monkeypatch.setattr(runs.api, "iter_details",
                         lambda t, **kw: iter([(lid, 200, "parse_empty" if lid % 4 == 0 else "ok", PARSED) for lid, _ in t]))
     pipeline = FakePipeline()
-    ac.run_listing_details(pipeline, max_requests=400, chunk_size=200)
+    runs.run_listing_details(pipeline, max_requests=400, chunk_size=200)
     assert len(pipeline.runs) == 1            # 50 of 200 empty (25%) > 20%: stop after the first chunk
 
 
 def test_run_stops_when_too_many_errors(monkeypatch):
-    monkeypatch.setattr(ac.db, "get_detail_todo", lambda limit=None, schema="autoplius": [(i, "u") for i in range(400)])
-    monkeypatch.setattr(ac.db, "count_detail_todo", lambda schema="autoplius": 400)
-    monkeypatch.setattr(ac.api, "iter_details",
+    monkeypatch.setattr(runs.db, "get_detail_todo", lambda limit=None, schema="autoplius": [(i, "u") for i in range(400)])
+    monkeypatch.setattr(runs.db, "count_detail_todo", lambda schema="autoplius": 400)
+    monkeypatch.setattr(runs.api, "iter_details",
                         lambda t, **kw: iter([(lid, 403, "error", None) if lid % 2 else (lid, 200, "ok", PARSED) for lid, _ in t]))
     pipeline = FakePipeline()
-    ac.run_listing_details(pipeline, max_requests=400, chunk_size=200)
+    runs.run_listing_details(pipeline, max_requests=400, chunk_size=200)
     assert len(pipeline.runs) == 1
 
 
 def test_choose_step():
-    assert ac.choose_step(search_pages_left=10, hours_since_search=1, details_left=500) == "search"
-    assert ac.choose_step(search_pages_left=0, hours_since_search=3, details_left=500) == "details"
-    assert ac.choose_step(search_pages_left=0, hours_since_search=25, details_left=500) == "search"
-    assert ac.choose_step(search_pages_left=0, hours_since_search=3, details_left=0) == "idle"
-    assert ac.choose_step(search_pages_left=0, hours_since_search=None, details_left=0) == "search"
+    assert runs.choose_step(search_pages_left=10, hours_since_search=1, details_left=500) == "search"
+    assert runs.choose_step(search_pages_left=0, hours_since_search=3, details_left=500) == "details"
+    assert runs.choose_step(search_pages_left=0, hours_since_search=25, details_left=500) == "search"
+    assert runs.choose_step(search_pages_left=0, hours_since_search=3, details_left=0) == "idle"
+    assert runs.choose_step(search_pages_left=0, hours_since_search=None, details_left=0) == "search"
