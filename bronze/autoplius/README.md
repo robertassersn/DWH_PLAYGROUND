@@ -9,7 +9,7 @@ dlt pipeline that loads reference data and listing links from [autoplius.lt](htt
 | `autoplius_claude.py` | dlt only: the `autoplius` source, its resources, table hints and the pipeline; running it calls `autoplius_runs.main()` |
 | `autoplius_runs.py` | run logic: which work a run does (`choose_step`), request budgets, chunking and resuming (`run_listing_urls`, `run_listing_details`) |
 | `autoplius_api.py` | everything that talks to autoplius.lt: headers, retries, the shared rate limiter, endpoint fetchers, XML/HTML parsing, the concurrent page fetcher |
-| `autoplius_db.py` | reads from the `autoplius` schema that earlier resources loaded; phone retention cleanup and `listing_details_vw` |
+| `autoplius_db.py` | reads from the `autoplius` schema that earlier resources loaded; phone retention cleanup |
 | `autoplius_parse.py` | HTML parsing of search cards and listing pages (pure functions, tested in `tests/`) |
 | `autoplius.py` | the original single-file version (`lookup_values`, `vehicle_models`); kept as is, except its runs only start when executed directly |
 
@@ -23,7 +23,7 @@ Run them in this order: each one reads what the one before it loaded.
 | `vehicle_models` | `api/vehicle/models?make_id=…&category_id=2` (JSON), one call per `make_id` in `lookup_values` | `vehicle_models`, `vehicle_models__children` (sub-models, e.g. BMW 1 serija → 116, 118…) | replace |
 | `listing_urls` | search result pages `skelbimai/naudoti-automobiliai?make_id=…&model_id=…&order_by=2&order_direction=DESC&page_nr=…` | `listing_urls` (listing_id, url, make_id, model_id, page_nr, job_run_id, extracted_at) and `listing_pages` (one row per finished page: job_run_id, make_id, model_id, page_nr, listings, fetched_at) | merge; keys `listing_id` and (`job_run_id`, `make_id`, `model_id`, `page_nr`) |
 | `listing_urls` (same pass) | the search cards already fetched | `listing_snapshots`: card fields (title, price_eur, year, first_reg, body_type, fuel, gearbox, engine_l, power_kw, mileage_km, city, badges, dealer_slug), one row per listing per job, so a price and mileage history at no extra requests | merge; key (`listing_id`, `job_run_id`) |
-| `listing_details` | each listing's own page, once | `listing_details` (params as label/value json, features, price_eur, seller_type, dealer_name, dealer_slug, seller_city, identity_verified, vin_given), `listing_phones` (listing_id, phone, seller_type, fetched_at), `listing_detail_fetches` (one row per request: http_status, outcome ok / gone / parse_empty / error) | merge on `listing_id`; phones on (`listing_id`, `phone`); fetches append |
+| `listing_details` | each listing's own page, once | `listing_details` (one typed column per parameter: first_reg, mileage_km, engine_cc, power_hp, power_kw, fuel, fuel_detail, body_type, doors, drive, gearbox, climate_control, colour, defects, inspection_valid_to, wheel_size, seats, first_reg_country, co2_g_km, euro_standard, kerb_weight_kg, gross_weight_kg, battery_kwh, electric_range_km, manufacture_date, registration_fee_eur; plus price_eur, seller_type, dealer_name, dealer_slug, seller_city, identity_verified, vin_given), child tables `listing_details__features` (group, name) and `listing_details__other_params` (label, value: parameters not mapped yet), `listing_phones` (listing_id, phone, seller_type, fetched_at), `listing_detail_fetches` (one row per request: http_status, outcome ok / gone / parse_empty / error) | merge on `listing_id`; phones on (`listing_id`, `phone`); fetches append |
 
 Rough sizes (December 2026): 839 lookup values across 35 keys, 2,787 models for 210 makes, about 51k listings on 3,396 search pages.
 
@@ -47,7 +47,7 @@ Running it again continues the latest job and skips pages already in `listing_pa
 - `run_listing_details()` takes at most `MAX_DETAILS_PER_RUN` (700) listings a run, in chunks of `CHUNK_DETAILS` (200), each committed on its own. If more than 20% of a chunk's pages have no parameter rows (layout change or a challenge page), the run stops instead of filling the tables with blanks.
 - `gone` means a 404/410, or a redirect to a page that isn't the listing. Those are never retried.
 - The first pass is about 49,600 requests: about 62 hourly runs, spread over about 3 days with the daily search pass. After that, only new listings are fetched.
-- `listing_details_vw` types the common parameters (first_reg, colour, doors, drive, defects, co2_g_km, inspection_valid_to). Raw text stays in `params`, so a parsing fix needs no re-fetch.
+- Page labels map to columns in `PARAM_COLUMNS` (`autoplius_parse.py`). A label not in it lands in `listing_details__other_params`; add it to the map to get a column. No column holds json; `listing_snapshots` badges are the child table `listing_snapshots__badges`.
 
 ### Phone numbers
 
@@ -103,7 +103,7 @@ Run it about once an hour. Each run spends one ~800-request budget on one thing 
 2. **details** once the search job is finished, until the next search pass is due `SEARCH_EVERY_HOURS` (24) after the last search page.
 3. **idle** when the search is fresh and no listing needs details.
 
-Every run ends by deleting expired phone numbers and refreshing `listing_details_vw`. To run only the listing job:
+Every run ends by deleting expired phone numbers. To run only the listing job:
 
 ```python
 import sys

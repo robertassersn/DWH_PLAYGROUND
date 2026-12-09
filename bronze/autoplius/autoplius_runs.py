@@ -130,7 +130,6 @@ def main():
         details_left = run_listing_details(pipeline)
         print(f"{details_left} listings still need details: run again in about an hour")
     db.purge_old_phones()
-    db.ensure_listing_details_view()
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ SNAPSHOT_HINTS = dlt.mark.make_hints(         # card fields: one row per listing
     table_name="listing_snapshots",
     write_disposition="merge",
     primary_key=["listing_id", "job_run_id"],
-    columns={"job_run_id": {"data_type": "text"}, "badges": {"data_type": "json"}},
+    columns={"job_run_id": {"data_type": "text"}},
 )
 
 
@@ -89,7 +89,6 @@ def autoplius_source(job_run_id: str, pages=None, details_todo=None, details_sta
 
     @dlt.resource(
         name="listing_details", write_disposition="merge", primary_key="listing_id",
-        columns={"params": {"data_type": "json"}, "features": {"data_type": "json"}},
     )
     def listing_details():
         """One listing page per (listing_id, url) in details_todo; every request is logged in listing_detail_fetches."""

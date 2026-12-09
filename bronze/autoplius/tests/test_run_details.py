@@ -3,15 +3,20 @@ import dlt
 import autoplius_claude as ac
 import autoplius_runs as runs
 
-PARSED = {"params": {"Spalva": "Balta"}, "features": ["ABS"], "price_eur": 100, "seller_type": "private",
+PARSED = {"colour": "Balta", "mileage_km": 1000, "features": [{"group": "Saugumas", "name": "ABS"}],
+          "other_params": [{"label": "Naujas", "value": "X"}], "price_eur": 100, "seller_type": "private",
           "dealer_name": None, "dealer_slug": None, "seller_city": "Vilnius", "identity_verified": True,
           "vin_given": False, "phone": "+37060000001"}
 
 
-def row_counts(source, tmp_path):
+def normalized(source, tmp_path):
     pipeline = dlt.pipeline(pipeline_name="t", pipelines_dir=str(tmp_path), destination="dummy")
     pipeline.extract(source)
-    return pipeline.normalize().row_counts
+    return pipeline.normalize().row_counts, pipeline.default_schema
+
+
+def row_counts(source, tmp_path):
+    return normalized(source, tmp_path)[0]
 
 
 def fake_iter(results):
@@ -27,6 +32,18 @@ def test_resource_rows_per_outcome(monkeypatch, tmp_path):
     assert counts["listing_detail_fetches"] == 4
     assert counts["listing_details"] == 2
     assert counts["listing_phones"] == 1
+
+
+def test_details_land_in_columns_and_child_tables(monkeypatch, tmp_path):
+    monkeypatch.setattr(ac.api, "iter_details", fake_iter({1: (200, "ok", PARSED)}))
+    counts, schema = normalized(ac.autoplius_source("j", details_todo=[(1, "u1")]).with_resources("listing_details"), tmp_path)
+    assert counts["listing_details__features"] == 1
+    assert counts["listing_details__other_params"] == 1
+    columns = schema.get_table_columns("listing_details")
+    assert columns["mileage_km"]["data_type"] == "bigint" and columns["colour"]["data_type"] == "text"
+    json_columns = [(t, c) for t in schema.data_table_names() for c, col in schema.get_table_columns(t).items()
+                    if col.get("data_type") == "json"]
+    assert json_columns == []
 
 
 class FakePipeline:
