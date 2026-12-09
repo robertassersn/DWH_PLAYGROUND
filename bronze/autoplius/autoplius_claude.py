@@ -17,6 +17,7 @@ log = logging.getLogger("autoplius")
 
 CHUNK_PAGES = 200   # pages per pipeline.run; at most this much work is lost if a run stops
 MAX_PAGES_PER_RUN = 700   # stay under Cloudflare's ~800-request budget per window
+RESUME_WITHIN_HOURS = 6   # a job idle longer than this counts as finished; the next run starts a new one
 LISTING_PAGES_HINTS = dlt.mark.make_hints(    # progress table: one row per finished search page
     table_name="listing_pages",
     write_disposition="merge",
@@ -76,20 +77,21 @@ def autoplius_source(job_run_id: str, pages=None):
     return lookup_values(), vehicle_models(), listing_urls()
 
 
-def run_listing_urls(pipeline, chunk_size=CHUNK_PAGES, max_pages=None):
+def run_listing_urls(pipeline, chunk_size=CHUNK_PAGES, max_pages=None, new_job=False):
     """Resumable listing_urls job.
 
     Pages are loaded in chunks, so whatever finished is already in Postgres if
     the run stops (Ctrl+C, crash, Cloudflare). Running again continues the
-    latest job and skips pages already in listing_pages; a new job starts only
-    once the previous one has no pages left.
+    latest job and skips pages already in listing_pages; a new job starts once
+    the previous one has no pages left or has been idle for RESUME_WITHIN_HOURS.
 
     max_pages caps one run: Cloudflare allows roughly 800 requests per IP before
     blocking, so a full job is spread over several runs about an hour apart.
+    new_job=True always starts a fresh job.
     Returns the number of pages still left in the job.
     """
     pages = api.listing_pages(db.get_models_with_listings())
-    job_run_id = db.get_latest_job_run_id()
+    job_run_id = None if new_job else db.get_latest_job_run_id(max_age_hours=RESUME_WITHIN_HOURS)
     done = db.get_done_pages(job_run_id)
     todo = [p for p in pages if p not in done]
     if not job_run_id or not todo:
