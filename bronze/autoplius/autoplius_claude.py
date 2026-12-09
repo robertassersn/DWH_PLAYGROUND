@@ -5,6 +5,7 @@ Run order matters: lookup_values -> vehicle_models -> listing_urls
 (each one reads what the previous one loaded).
 """
 import logging
+from collections import Counter
 from datetime import datetime, timezone
 
 import dlt
@@ -24,6 +25,15 @@ LISTING_PAGES_HINTS = dlt.mark.make_hints(    # progress table: one row per fini
     primary_key=["job_run_id", "make_id", "model_id", "page_nr"],
     columns={"job_run_id": {"data_type": "text"}},
 )
+CHUNK_DETAILS = 200          # listing pages per pipeline.run
+MAX_DETAILS_PER_RUN = 700    # same ~800-request budget as the search pass
+EMPTY_STOP_RATIO = 0.20      # more empty pages than this in a chunk: layout change or challenge page, stop
+FETCH_HINTS = dlt.mark.make_hints(            # one row per detail request: resume and audit log
+    table_name="listing_detail_fetches", write_disposition="append",
+)
+PHONE_HINTS = dlt.mark.make_hints(            # kept apart from listing_details; purged 30 days after the listing goes
+    table_name="listing_phones", write_disposition="merge", primary_key=["listing_id", "phone"],
+)
 SNAPSHOT_HINTS = dlt.mark.make_hints(         # card fields: one row per listing per job
     table_name="listing_snapshots",
     write_disposition="merge",
@@ -33,8 +43,9 @@ SNAPSHOT_HINTS = dlt.mark.make_hints(         # card fields: one row per listing
 
 
 @dlt.source(name="autoplius")
-def autoplius_source(job_run_id: str, pages=None):
-    """pages: (make_id, model_id, page_nr) list for listing_urls; None = every page."""
+def autoplius_source(job_run_id: str, pages=None, details_todo=None, details_stats=None):
+    """pages: (make_id, model_id, page_nr) list for listing_urls; None = every page.
+    details_todo: (listing_id, url) list for listing_details; details_stats: Counter of outcomes, filled as it runs."""
 
     @dlt.resource(name="lookup_values", write_disposition="replace")
     def lookup_values():
@@ -82,7 +93,33 @@ def autoplius_source(job_run_id: str, pages=None):
                 LISTING_PAGES_HINTS, create_table_variant=True,
             )
 
-    return lookup_values(), vehicle_models(), listing_urls()
+    @dlt.resource(
+        name="listing_details", write_disposition="merge", primary_key="listing_id",
+        columns={"params": {"data_type": "json"}, "features": {"data_type": "json"}},
+    )
+    def listing_details():
+        """One listing page per (listing_id, url) in details_todo; every request is logged in listing_detail_fetches."""
+        stats = details_stats if details_stats is not None else Counter()
+        for listing_id, status, outcome, parsed in api.iter_details(details_todo or []):
+            fetched_at = datetime.now(timezone.utc)
+            stats[outcome] += 1
+            yield dlt.mark.with_hints(
+                {"listing_id": listing_id, "fetched_at": fetched_at, "http_status": status, "outcome": outcome},
+                FETCH_HINTS, create_table_variant=True,
+            )
+            if outcome != "ok":
+                continue
+            parsed = dict(parsed)
+            phone = parsed.pop("phone", None)
+            yield {"listing_id": listing_id, **parsed, "fetched_at": fetched_at}
+            if phone:
+                yield dlt.mark.with_hints(
+                    {"listing_id": listing_id, "phone": phone, "seller_type": parsed["seller_type"],
+                     "fetched_at": fetched_at},
+                    PHONE_HINTS, create_table_variant=True,
+                )
+
+    return lookup_values(), vehicle_models(), listing_urls(), listing_details()
 
 
 def run_listing_urls(pipeline, chunk_size=CHUNK_PAGES, max_pages=None, new_job=False):
@@ -119,6 +156,32 @@ def run_listing_urls(pipeline, chunk_size=CHUNK_PAGES, max_pages=None, new_job=F
         pipeline.run(source)
         log.info("Chunk loaded: %d/%d pages done in this run", start + len(chunk), len(todo))
     return left_after
+
+
+def run_listing_details(pipeline, max_requests=MAX_DETAILS_PER_RUN, chunk_size=CHUNK_DETAILS):
+    """Fetch listing pages that have no ok/gone fetch yet, newest first, at most max_requests per run.
+
+    Each chunk is committed on its own, so a stop loses at most one chunk; running again
+    resumes from listing_detail_fetches. Stops early if a chunk has too many empty pages.
+    Returns the number of listings still left.
+    """
+    todo = db.get_detail_todo(limit=max_requests)
+    log.info("Detail run: %d listings this run (%d waiting in total)", len(todo), db.count_detail_todo())
+    totals, blocked_before = Counter(), api.limiter.blocked_seconds
+    for start in range(0, len(todo), chunk_size):
+        chunk, stats = todo[start:start + chunk_size], Counter()
+        source = autoplius_source(job_run_id=new_job_run_id(), details_todo=chunk, details_stats=stats)
+        pipeline.run(source.with_resources("listing_details"))
+        totals.update(stats)
+        log.info("Detail chunk loaded: %d/%d (%s)", start + len(chunk), len(todo), dict(stats))
+        if stats["parse_empty"] > EMPTY_STOP_RATIO * len(chunk):
+            log.warning("Stopping: %d of %d pages in this chunk had no parameters (layout change or challenge page?)",
+                        stats["parse_empty"], len(chunk))
+            break
+    left = db.count_detail_todo()
+    log.info("Detail run done: %d requests (%s), %.0f min blocked, %d listings left",
+             sum(totals.values()), dict(totals), (api.limiter.blocked_seconds - blocked_before) / 60, left)
+    return left
 
 
 def create_pipeline():

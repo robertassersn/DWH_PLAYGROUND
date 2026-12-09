@@ -1,0 +1,61 @@
+import dlt
+
+import autoplius_claude as ac
+
+PARSED = {"params": {"Spalva": "Balta"}, "features": ["ABS"], "price_eur": 100, "seller_type": "private",
+          "dealer_name": None, "dealer_slug": None, "seller_city": "Vilnius", "identity_verified": True,
+          "vin_given": False, "phone": "+37060000001"}
+
+
+def row_counts(source, tmp_path):
+    pipeline = dlt.pipeline(pipeline_name="t", pipelines_dir=str(tmp_path), destination="dummy")
+    pipeline.extract(source)
+    return pipeline.normalize().row_counts
+
+
+def fake_iter(results):
+    return lambda todo, **kw: iter([(lid, *results[lid]) for lid, _ in todo])
+
+
+def test_resource_rows_per_outcome(monkeypatch, tmp_path):
+    results = {1: (200, "ok", PARSED), 2: (404, "gone", None), 3: (200, "parse_empty", None),
+               4: (200, "ok", {**PARSED, "phone": None})}
+    monkeypatch.setattr(ac.api, "iter_details", fake_iter(results))
+    todo = [(i, f"u{i}") for i in results]
+    counts = row_counts(ac.autoplius_source("j", details_todo=todo).with_resources("listing_details"), tmp_path)
+    assert counts["listing_detail_fetches"] == 4
+    assert counts["listing_details"] == 2
+    assert counts["listing_phones"] == 1
+
+
+class FakePipeline:
+    def __init__(self):
+        self.runs = []
+
+    def run(self, source):
+        self.runs.append(list(source.resources["listing_details"]))   # evaluates the resource
+
+
+def test_run_caps_requests_and_chunks(monkeypatch):
+    asked = {}
+    def todo(limit=None, schema="autoplius"):
+        asked["limit"] = limit
+        return [(i, f"u{i}") for i in range(limit)]
+    monkeypatch.setattr(ac.db, "get_detail_todo", todo)
+    monkeypatch.setattr(ac.db, "count_detail_todo", lambda schema="autoplius": 300)
+    monkeypatch.setattr(ac.api, "iter_details", lambda t, **kw: iter([(lid, 200, "ok", PARSED) for lid, _ in t]))
+    pipeline = FakePipeline()
+    left = ac.run_listing_details(pipeline, max_requests=700, chunk_size=200)
+    assert asked["limit"] == 700
+    assert len(pipeline.runs) == 4
+    assert left == 300
+
+
+def test_run_stops_when_too_many_empty_pages(monkeypatch):
+    monkeypatch.setattr(ac.db, "get_detail_todo", lambda limit=None, schema="autoplius": [(i, "u") for i in range(400)])
+    monkeypatch.setattr(ac.db, "count_detail_todo", lambda schema="autoplius": 400)
+    monkeypatch.setattr(ac.api, "iter_details",
+                        lambda t, **kw: iter([(lid, 200, "parse_empty" if lid % 4 == 0 else "ok", PARSED) for lid, _ in t]))
+    pipeline = FakePipeline()
+    ac.run_listing_details(pipeline, max_requests=400, chunk_size=200)
+    assert len(pipeline.runs) == 1            # 50 of 200 empty (25%) > 20%: stop after the first chunk

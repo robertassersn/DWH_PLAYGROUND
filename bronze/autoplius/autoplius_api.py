@@ -61,6 +61,7 @@ class RateLimiter:
         self.blocked_at = None
         self.probes = 0
         self.last_probe = 0.0
+        self.blocked_seconds = 0.0             # total time spent blocked, for run summaries
 
     def wait(self):
         with self.lock:
@@ -79,8 +80,9 @@ class RateLimiter:
     def on_unblocked(self):
         with self.lock:
             if self.blocked_at is not None:
-                log.warning("Block lifted after %.1f min (%d probes)",
-                            (time.monotonic() - self.blocked_at) / 60, self.probes)
+                blocked = time.monotonic() - self.blocked_at
+                self.blocked_seconds += blocked
+                log.warning("Block lifted after %.1f min (%d probes)", blocked / 60, self.probes)
                 self.blocked_at = None
 
 
