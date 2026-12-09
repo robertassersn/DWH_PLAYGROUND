@@ -39,22 +39,22 @@ Running it again continues the latest job and skips pages already in `listing_pa
 
 ## Rate limiting
 
-autoplius.lt sits behind Cloudflare, which answers `429 Too Many Requests` and blocks the IP when pushed. Measured on 2026-12-08:
+autoplius.lt sits behind Cloudflare, which answers `429 Too Many Requests` and blocks the IP. What we measured on 2026-12-08:
 
-- 8 unthrottled parallel workers: blocked within seconds, block lasted about 6 minutes.
-- 2.4 req/s sustained: blocked after about 800 requests (5.5 minutes). The repeat block lasted over 20 minutes.
-- 1.5 req/s: full run without blocks.
+- **The limit is a request count, not a speed or concurrency.** Blocks came after about 800 requests per IP at 2.4 req/s, at 1.5 req/s, with 4 parallel workers and with a single sequential worker alike.
+- **How long a block lasts on its own is not known yet.** Opening the site in a browser (passing Cloudflare's check by hand) lifted it at once. Left alone, a block was still active after 6.5 minutes of complete silence. Probing once a minute during a block appeared to keep it going.
 
 All requests go through one `RateLimiter` shared by every thread (settings at the top of `autoplius_api.py`):
 
 | Setting | Value | Meaning |
 |---|---|---|
-| `REQUESTS_PER_SECOND` | 1.5 | starting pace of request starts across all threads |
+| `REQUESTS_PER_SECOND` | 1.5 | pace of request starts across all threads; lowering it does not avoid the ~800 limit |
 | `LISTING_WORKERS` | 4 | threads, to overlap network latency (they don't raise the pace) |
-| `RATE_LIMIT_PAUSE` | 400 | seconds every thread waits after a 429 (or `Retry-After` if sent) |
-| `MAX_INTERVAL` | 4.0 | slowest pace: one request per 4 seconds |
+| `QUIET_FIRST` | 390 | seconds of silence after a 429 before the first probe |
+| `MAX_PROBE_GAP` | 3600 | gaps between probes double (6.5, 13, 26, 52 min) up to 1 hour |
+| `MAX_BLOCK` | 14400 | after 4 hours a page is given up; the next run fetches it again |
 
-After a 429 the limiter waits out the block and halves the pace for the rest of the run. At 1.5 req/s the full `listing_urls` job takes about 40 minutes and `vehicle_models` about 2.5 minutes.
+While blocked, all workers wait and one request at a time probes; every probe is logged with how long the block has lasted. At 1.5 req/s about 800 pages take 9 minutes, so a full job is about 4 blocks long.
 
 ## Running
 
