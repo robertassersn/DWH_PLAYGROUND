@@ -36,3 +36,38 @@ def test_todo_limit(schema):
 def test_todo_before_first_fetch(schema):
     db._execute(f"drop table {schema}.listing_detail_fetches")
     assert [lid for lid, _ in db.get_detail_todo(schema=schema)] == [4, 3, 2, 1]
+
+
+@pytest.fixture
+def phones(schema):
+    db._execute(f"""
+        create table {schema}.listing_phones (listing_id bigint, phone text, seller_type text, fetched_at timestamptz);
+        insert into {schema}.listing_urls values (10,'u10','J1',now() - interval '31 days'), (11,'u11','J1',now() - interval '1 day');
+        insert into {schema}.listing_detail_fetches values (12,now() - interval '40 days',404,'gone'), (13,now() - interval '2 days',404,'gone');
+        insert into {schema}.listing_urls values (12,'u12','J2',now()), (13,'u13','J2',now());
+        insert into {schema}.listing_phones values
+          (10,'+37060000010','private',now()), (11,'+37060000011','private',now()),
+          (12,'+37060000012','private',now()), (13,'+37060000013','private',now());
+    """)
+    return schema
+
+
+def test_purge_old_phones(phones):
+    assert db.purge_old_phones(days=30, schema=phones) == 2
+    left = db._query(f"select listing_id from {phones}.listing_phones order by 1")
+    assert [r[0] for r in left] == [11, 13]
+
+
+def test_details_view_types_params(schema):
+    db._execute(f"""
+        create table {schema}.listing_details (listing_id bigint, params jsonb, features jsonb, price_eur bigint,
+          seller_type text, dealer_name text, dealer_slug text, seller_city text, identity_verified boolean,
+          vin_given boolean, fetched_at timestamptz);
+        insert into {schema}.listing_details values (1, '{{"Spalva": "Balta", "Durų skaičius": "4/5",
+          "Varantieji ratai": "Priekiniai", "CO₂ emisija, g/km": "~ 116 g/km", "Tech. apžiūra iki": "2027-08",
+          "Pirma registracija": "2015-12"}}', '[]', 100, 'private', null, null, 'Vilnius', true, false, now());
+    """)
+    db.ensure_listing_details_view(schema=schema)
+    row = db._query(f"select colour, doors, drive, co2_g_km, inspection_valid_to, first_reg, defects, price_eur "
+                    f"from {schema}.listing_details_vw")[0]
+    assert row == ("Balta", "4/5", "Priekiniai", 116, "2027-08", "2015-12", None, 100)

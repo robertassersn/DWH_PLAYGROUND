@@ -204,3 +204,10 @@ if __name__ == "__main__":
     left = run_listing_urls(pipeline, max_pages=MAX_PAGES_PER_RUN)
     if left:
         print(f"{left} pages left in this job: run again in about an hour to continue")
+    else:
+        # search pass finished: spend this run's budget on listing pages instead
+        details_left = run_listing_details(pipeline)
+        db.purge_old_phones()
+        db.ensure_listing_details_view()
+        if details_left:
+            print(f"{details_left} listings still need details: run again in about an hour to continue")

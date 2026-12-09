@@ -1,6 +1,10 @@
 """Reads from the autoplius schema that earlier resources loaded (no dlt resources here)."""
 import dlt
+import logging
+
 import psycopg2
+
+log = logging.getLogger("autoplius")
 
 
 def _query(sql, params=None):
@@ -116,3 +120,48 @@ def count_detail_todo(schema="autoplius"):
     if not _table_exists("listing_urls", schema):
         return 0
     return _query(_detail_todo_sql(schema, "count(*)"))[0][0]
+
+
+PHONE_RETENTION_DAYS = 30
+
+
+def purge_old_phones(days=PHONE_RETENTION_DAYS, schema="autoplius"):
+    """Delete phone numbers of listings gone from the site for more than `days`; returns rows deleted.
+
+    Gone = last seen in a search pass (listing_urls.extracted_at) more than `days` ago,
+    or a 'gone' detail fetch more than `days` ago.
+    """
+    if not _table_exists("listing_phones", schema):
+        return 0
+    gone_fetch = ""
+    if _table_exists("listing_detail_fetches", schema):
+        gone_fetch = f"""or exists (select 1 from {schema}.listing_detail_fetches f
+                                   where f.listing_id = p.listing_id and f.outcome = 'gone'
+                                     and f.fetched_at < now() - make_interval(days => %(days)s))"""
+    deleted = _execute(f"""
+        delete from {schema}.listing_phones p
+        where not exists (select 1 from {schema}.listing_urls u
+                          where u.listing_id = p.listing_id and u.extracted_at >= now() - make_interval(days => %(days)s))
+        {gone_fetch}
+    """, {"days": days})
+    log.info("Phone retention: deleted %d numbers of listings gone for over %d days", deleted, days)
+    return deleted
+
+
+def ensure_listing_details_view(schema="autoplius"):
+    """listing_details_vw: typed columns pulled out of params, so a parsing fix never needs a re-fetch."""
+    _execute(f"""
+        create or replace view {schema}.listing_details_vw as
+        select
+            d.listing_id,
+            d.params ->> 'Pirma registracija' as first_reg,
+            d.params ->> 'Spalva' as colour,
+            d.params ->> 'Durų skaičius' as doors,
+            d.params ->> 'Varantieji ratai' as drive,
+            d.params ->> 'Defektai' as defects,
+            nullif(regexp_replace(d.params ->> 'CO₂ emisija, g/km', '[^0-9]', '', 'g'), '')::int as co2_g_km,
+            d.params ->> 'Tech. apžiūra iki' as inspection_valid_to,
+            d.price_eur, d.seller_type, d.dealer_name, d.dealer_slug, d.seller_city,
+            d.identity_verified, d.vin_given, d.features, d.params, d.fetched_at
+        from {schema}.listing_details d
+    """)
