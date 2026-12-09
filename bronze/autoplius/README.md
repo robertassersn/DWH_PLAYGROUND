@@ -6,10 +6,11 @@ dlt pipeline that loads reference data and listing links from [autoplius.lt](htt
 
 | File | What it holds |
 |---|---|
-| `autoplius_claude.py` | dlt only: the `autoplius` source, its three resources, the pipeline and the run block |
+| `autoplius_claude.py` | dlt only: the `autoplius` source, its resources, the pipeline and the run block |
 | `autoplius_api.py` | everything that talks to autoplius.lt: headers, retries, the shared rate limiter, endpoint fetchers, XML/HTML parsing, the concurrent page fetcher |
-| `autoplius_db.py` | reads from the `autoplius` schema that earlier resources loaded |
-| `autoplius.py` | the original single-file version (`lookup_values`, `vehicle_models`); kept as is |
+| `autoplius_db.py` | reads from the `autoplius` schema that earlier resources loaded; phone retention cleanup and `listing_details_vw` |
+| `autoplius_parse.py` | HTML parsing of search cards and listing pages (pure functions, tested in `tests/`) |
+| `autoplius.py` | the original single-file version (`lookup_values`, `vehicle_models`); kept as is, except its runs only start when executed directly |
 
 ## Resources and tables
 
@@ -20,6 +21,8 @@ Run them in this order: each one reads what the one before it loaded.
 | `lookup_values` | `importhandler?datacollector=1&category_id=2` (XML) | `lookup_values` (key, id, title), `lookup_values__fk_place_cities_id__item` | replace |
 | `vehicle_models` | `api/vehicle/models?make_id=…&category_id=2` (JSON), one call per `make_id` in `lookup_values` | `vehicle_models`, `vehicle_models__children` (sub-models, e.g. BMW 1 serija → 116, 118…) | replace |
 | `listing_urls` | search result pages `skelbimai/naudoti-automobiliai?make_id=…&model_id=…&order_by=2&order_direction=DESC&page_nr=…` | `listing_urls` (listing_id, url, make_id, model_id, page_nr, job_run_id, extracted_at) and `listing_pages` (one row per finished page: job_run_id, make_id, model_id, page_nr, listings, fetched_at) | merge; keys `listing_id` and (`job_run_id`, `make_id`, `model_id`, `page_nr`) |
+| `listing_urls` (same pass) | the search cards already fetched | `listing_snapshots`: card fields (title, price_eur, year, first_reg, body_type, fuel, gearbox, engine_l, power_kw, mileage_km, city, badges, dealer_slug), one row per listing per job, so a price and mileage history at no extra requests | merge; key (`listing_id`, `job_run_id`) |
+| `listing_details` | each listing's own page, once | `listing_details` (params as label/value json, features, price_eur, seller_type, dealer_name, dealer_slug, seller_city, identity_verified, vin_given), `listing_phones` (listing_id, phone, seller_type, fetched_at), `listing_detail_fetches` (one row per request: http_status, outcome ok / gone / parse_empty / error) | merge on `listing_id`; phones on (`listing_id`, `phone`); fetches append |
 
 Rough sizes (December 2026): 839 lookup values across 35 keys, 2,787 models for 210 makes, about 51k listings on 3,396 search pages.
 
@@ -36,6 +39,22 @@ Rough sizes (December 2026): 839 lookup values across 35 keys, 2,787 models for 
 `run_listing_urls()` loads pages in chunks of `CHUNK_PAGES` (200, about 2¼ minutes each), and every chunk is committed to Postgres. Each finished page is recorded in `listing_pages` under the job's `job_run_id`.
 
 Running it again continues the latest job and skips pages already in `listing_pages`, so a stop (Ctrl+C, crash, Cloudflare block) costs at most one chunk. A new job starts only when the latest one has no pages left.
+
+### How `listing_details` works
+
+- The to-do list is every listing in the latest `listing_urls` job without an `ok` or `gone` row in `listing_detail_fetches`, newest listing id first. `error` and `parse_empty` listings are tried again on the next run.
+- `run_listing_details()` takes at most `MAX_DETAILS_PER_RUN` (700) listings a run, in chunks of `CHUNK_DETAILS` (200), each committed on its own. If more than 20% of a chunk's pages have no parameter rows (layout change or a challenge page), the run stops instead of filling the tables with blanks.
+- `gone` means a 404/410, or a redirect to a page that isn't the listing. Those are never retried.
+- The first pass is about 49,600 requests, about 62 hours of the ~800 requests/hour budget. After that, only new listings are fetched.
+- `listing_details_vw` types the common parameters (first_reg, colour, doors, drive, defects, co2_g_km, inspection_valid_to). Raw text stays in `params`, so a parsing fix needs no re-fetch.
+
+### Phone numbers
+
+Seller phone numbers (dealers and private sellers) are stored only in `listing_phones`, normalised to `+370…`, never next to the other listing data. Private sellers' names are not collected. `purge_old_phones()` runs after each detail run and deletes the number of any listing not seen in a search pass for 30 days, or marked `gone` more than 30 days ago (`PHONE_RETENTION_DAYS`). The VIN itself is never stored, only `vin_given`.
+
+## Tests
+
+From `bronze\autoplius`: `python -m pytest tests -q`. Tests never touch the network: a fixture fails any real HTTP call. Fixtures are trimmed real pages with the phone numbers replaced by fake ones. The database tests use a throwaway `autoplius_test` schema and run only with `AUTOPLIUS_TEST_DB=1`.
 
 ## Rate limiting
 
@@ -75,7 +94,9 @@ Install the dependencies from the repo's `requirements.txt` (dlt, requests, xmlt
 python bronze\autoplius\autoplius_claude.py
 ```
 
-Don't run it from inside `bronze\autoplius`. dlt imports a module named after the current folder, which there is `autoplius.py`, and that file starts its own pipeline runs when imported.
+dlt imports a module named after the current folder. Inside `bronze\autoplius` that is `autoplius.py`, whose pipeline runs now sit under `if __name__ == "__main__"`, so importing it sends no requests and running from either folder is safe.
+
+After the search job finishes, the same command spends the rest of the run on listing pages (`run_listing_details`), then deletes expired phone numbers and refreshes `listing_details_vw`. It prints how many listings still need details; run it again about an hour later until none are left.
 
 This runs `lookup_values`, `vehicle_models`, then the resumable listing job. To run only the listing job:
 
