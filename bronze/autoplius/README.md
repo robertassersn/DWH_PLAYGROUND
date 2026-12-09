@@ -42,7 +42,7 @@ Running it again continues the latest job and skips pages already in `listing_pa
 autoplius.lt sits behind Cloudflare, which answers `429 Too Many Requests` and blocks the IP. What we measured on 2026-12-08:
 
 - **The limit is a request count, not a speed or concurrency.** Blocks came after about 800 requests per IP at 2.4 req/s, at 1.5 req/s, with 4 parallel workers and with a single sequential worker alike.
-- **How long a block lasts on its own is not known yet.** Opening the site in a browser (passing Cloudflare's check by hand) lifted it at once. Left alone, a block was still active after 6.5 minutes of complete silence. Probing once a minute during a block appeared to keep it going.
+- **A block lasts about 50 minutes on its own (measured 2026-12-09).** Two blocks, at 08:10 and 09:11, cleared after about 52 and 50 minutes. Nobody opened the site during them, and both cleared while we probed every 5 minutes, so probes at that rate do not extend a block. (On 2026-12-08, probing once a minute appeared to keep a block going; that was not retested.) Opening the site in a browser by hand lifted a block at once.
 
 All requests go through one `RateLimiter` shared by every thread (settings at the top of `autoplius_api.py`):
 
@@ -50,11 +50,11 @@ All requests go through one `RateLimiter` shared by every thread (settings at th
 |---|---|---|
 | `REQUESTS_PER_SECOND` | 1.5 | pace of request starts across all threads; lowering it does not avoid the ~800 limit |
 | `LISTING_WORKERS` | 4 | threads, to overlap network latency (they don't raise the pace) |
-| `QUIET_FIRST` | 390 | seconds of silence after a 429 before the first probe |
-| `MAX_PROBE_GAP` | 3600 | gaps between probes double (6.5, 13, 26, 52 min) up to 1 hour |
+| `QUIET_FIRST` | 300 | seconds of silence after a 429 before the first probe |
+| `MAX_PROBE_GAP` | 300 | then a probe every 5 minutes until the block lifts |
 | `MAX_BLOCK` | 14400 | after 4 hours a page is given up; the next run fetches it again |
 
-While blocked, all workers wait and one request at a time probes; every probe is logged with how long the block has lasted. At 1.5 req/s about 800 pages take 9 minutes, so a full job is about 4 blocks long.
+While blocked, all workers wait and one request at a time probes; every probe is logged with how long the block has lasted. At 1.5 req/s about 800 pages take 9 minutes, so a full job (~3,400 pages) takes about 4 blocks, roughly 4 hours: per IP, plan for about 800 requests per hour.
 
 ## Running
 
