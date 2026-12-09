@@ -26,7 +26,7 @@ def test_ok(monkeypatch, load):
     patch_get(monkeypatch, FakeResponse(text=load("detail_private.html")))
     status, outcome, parsed = api.fetch_detail(33081940, URL)
     assert (status, outcome) == (200, "ok")
-    assert parsed["params"]["Spalva"] == "Pilka / sidabrinė"
+    assert parsed["colour"] == "Pilka / sidabrinė"
 
 
 def test_404_is_gone(monkeypatch):

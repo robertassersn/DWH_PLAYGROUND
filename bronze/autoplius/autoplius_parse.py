@@ -67,7 +67,64 @@ def parse_cards(html):
     return cards
 
 
-SKIP_LABELS = ("Kėbulo numeris (VIN)", "SDK", "Patikrinkite")   # VIN and SDK code are never stored; the history row is a link
+SKIP_LABELS = ("Kėbulo numeris (VIN)", "SDK", "Patikrinkite", "Skelbimo ID")
+# VIN and SDK code are never stored; the history row is a link; the listing id is already the key
+
+NUMBER_RE = re.compile(r"\d[\d\s]*(?:[.,]\d+)?")
+
+
+def _number(text):
+    """First number in the text: '84 917 km' -> 84917, '173.04 €' -> 173.04, '~ 116 g/km' -> 116."""
+    match = NUMBER_RE.search(text or "")
+    if not match:
+        return None
+    value = re.sub(r"\s", "", match.group(0)).replace(",", ".")
+    return float(value) if "." in value else int(value)
+
+
+def _as_int(text):
+    value = _number(text)
+    return int(value) if value is not None else None
+
+
+def _as_float(text):
+    value = _number(text)
+    return float(value) if value is not None else None
+
+
+def _engine(text):
+    """'1998 cm³, 150 AG (110kW)' -> engine_cc, power_hp, power_kw."""
+    cc, hp, kw = re.search(r"(\d+)\s*cm", text), re.search(r"(\d+)\s*AG", text), re.search(r"(\d+)\s*kW", text)
+    return {"engine_cc": int(cc.group(1)) if cc else None,
+            "power_hp": int(hp.group(1)) if hp else None,
+            "power_kw": int(kw.group(1)) if kw else None}
+
+
+# page label -> (column, converter); "Variklis" fills three columns
+PARAM_COLUMNS = {
+    "Pirma registracija": ("first_reg", str),
+    "Rida": ("mileage_km", _as_int),
+    "Kuro tipas": ("fuel", str),
+    "Kėbulo tipas": ("body_type", str),
+    "Durų skaičius": ("doors", str),
+    "Varantieji ratai": ("drive", str),
+    "Pavarų dėžė": ("gearbox", str),
+    "Klimato valdymas": ("climate_control", str),
+    "Spalva": ("colour", str),
+    "Defektai": ("defects", str),
+    "Tech. apžiūra iki": ("inspection_valid_to", str),
+    "Ratlankių skersmuo": ("wheel_size", str),
+    "Sėdimų vietų skaičius": ("seats", _as_int),
+    "Pirmosios registracijos šalis": ("first_reg_country", str),
+    "CO₂ emisija, g/km": ("co2_g_km", _as_int),
+    "Euro standartas": ("euro_standard", str),
+    "Nuosava masė, kg": ("kerb_weight_kg", _as_int),
+    "Bendroji masė, kg": ("gross_weight_kg", _as_int),
+    "Baterijos talpa, kWh": ("battery_kwh", _as_float),
+    "Elektra nuvažiuojamas atstumas": ("electric_range_km", _as_int),
+    "Pagaminimo data": ("manufacture_date", str),
+    "Registracijos mokestis": ("registration_fee_eur", _as_float),
+}
 
 
 def normalize_phone(raw):
@@ -77,27 +134,48 @@ def normalize_phone(raw):
 
 
 def _detail_params(soup):
-    params, last = {}, None
+    """Typed columns from the parameter rows, plus [{label, value}] for labels not in PARAM_COLUMNS.
+
+    A row without a label continues the row above it (e.g. "Įkraunamas (Plug-in)" under fuel)
+    and goes to <column>_detail. Returns (columns, other) or (None, None) when there are no labelled rows.
+    """
+    columns, other, last, seen = {}, [], None, False
     for row in soup.select(".parameter-row"):
         label, value = _text(row.select_one(".parameter-label")), _text(row.select_one(".parameter-value"))
         if label is None or value is None:
             continue
-        if not label:                           # sub-row (e.g. "Įkraunamas (Plug-in)" under fuel)
+        if not label:
             if last:
-                params[last] = f"{params[last]}; {value}"
+                columns[f"{last}_detail"] = value
             continue
-        last = None
+        seen, last = True, None
         if label.startswith(SKIP_LABELS):
             continue
-        params[label], last = value, label
-    return params
+        if label == "Variklis":
+            columns.update(_engine(value))
+        elif label in PARAM_COLUMNS:
+            column, convert = PARAM_COLUMNS[label]
+            columns[column] = convert(value)
+            last = column
+        else:
+            other.append({"label": label, "value": value})
+    return (columns, other) if seen else (None, None)
+
+
+def _features(soup):
+    """[{group, name}] from the equipment lists, e.g. {"group": "Salonas", "name": "Šildomos sėdynės"}."""
+    features = []
+    for row in soup.select(".feature-row"):
+        group = _text(row.select_one(".feature-label"))
+        features.extend({"group": group, "name": _text(item)} for item in row.select(".feature-item"))
+    return features
 
 
 def parse_detail(html):
-    """Fields from a listing page, or None when it has no labelled parameter rows (layout change, challenge page)."""
+    """Flat columns from a listing page (lists become dlt child tables), or None when it has no labelled parameter rows."""
     soup = BeautifulSoup(html, "html.parser")
-    params = _detail_params(soup)
-    if not params:
+    columns, other = _detail_params(soup)
+    if columns is None:
         return None
     owner = soup.select_one(".owner-name") or soup.select_one(".seller-contact-name")
     dealer_link = owner.select_one("a[href]") if owner else None
@@ -105,8 +183,9 @@ def parse_detail(html):
     call = soup.select_one('a.js-call-button[href^="tel:"]') or soup.select_one('a.js-contact-sheet-call[href^="tel:"]')
     price = soup.select_one(".announcement-price .price")
     return {
-        "params": params,
-        "features": [_text(f) for f in soup.select(".feature-item")],
+        **columns,
+        "other_params": other,
+        "features": _features(soup),
         "price_eur": _int(price.find(string=True, recursive=False)) if price else None,
         "seller_type": "dealer" if dealer_link else "private",
         "dealer_name": _text(dealer_link) if dealer_link else None,
