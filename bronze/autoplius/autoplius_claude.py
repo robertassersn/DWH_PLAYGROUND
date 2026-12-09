@@ -24,6 +24,12 @@ LISTING_PAGES_HINTS = dlt.mark.make_hints(    # progress table: one row per fini
     primary_key=["job_run_id", "make_id", "model_id", "page_nr"],
     columns={"job_run_id": {"data_type": "text"}},
 )
+SNAPSHOT_HINTS = dlt.mark.make_hints(         # card fields: one row per listing per job
+    table_name="listing_snapshots",
+    write_disposition="merge",
+    primary_key=["listing_id", "job_run_id"],
+    columns={"job_run_id": {"data_type": "text"}, "badges": {"data_type": "json"}},
+)
 
 
 @dlt.source(name="autoplius")
@@ -56,18 +62,20 @@ def autoplius_source(job_run_id: str, pages=None):
         extracted_at = datetime.now(timezone.utc)
         seen = set()
         for (make_id, model_id, page_nr), items in api.iter_listing_pages(todo):
-            batch = []
-            for listing_id, url in items:
-                if listing_id in seen:      # sort order can shift a listing onto two pages
+            batch, snapshots = [], []
+            for card in items:
+                if card["listing_id"] in seen:      # sort order can shift a listing onto two pages
                     continue
-                seen.add(listing_id)
+                seen.add(card["listing_id"])
                 batch.append({
-                    "listing_id": listing_id, "url": url,
+                    "listing_id": card["listing_id"], "url": card["url"],
                     "make_id": make_id, "model_id": model_id, "page_nr": page_nr,
                     "job_run_id": job_run_id, "extracted_at": extracted_at,
                 })
+                snapshots.append({**card, "job_run_id": job_run_id, "extracted_at": extracted_at})
             if batch:
                 yield batch
+                yield dlt.mark.with_hints(snapshots, SNAPSHOT_HINTS, create_table_variant=True)
             yield dlt.mark.with_hints(
                 {"make_id": make_id, "model_id": model_id, "page_nr": page_nr,
                  "listings": len(items), "job_run_id": job_run_id, "fetched_at": extracted_at},

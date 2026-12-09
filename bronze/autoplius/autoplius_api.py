@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 import xmltodict
+
+from autoplius_parse import parse_cards
 from tenacity import (
     retry, retry_if_exception, stop_after_attempt,
     wait_exponential, before_sleep_log,
@@ -34,10 +36,6 @@ QUIET_FIRST = 300            # after a 429: silence before the first probe; bloc
 MAX_PROBE_GAP = 300          # then probe every 5 min (gaps would double up to this)
 MAX_BLOCK = 4 * 3600         # give up on a page after this; the job resumes on the next run
 
-# Regular result cards only: class="announcement-item ..." (not the promoted "announcement-top-item")
-LISTING_RE = re.compile(
-    r'href="(https://autoplius\.lt/skelbimai/[^"]+-(\d+)\.html)"\s+class="announcement-item[ "]'
-)
 
 
 # ---------- HTTP plumbing ----------
@@ -157,9 +155,9 @@ def fetch_models(make_id):
 
 
 def fetch_listing_page(make_id, model_id, page_nr):
-    """(listing_id, url) for each regular result card on one search page."""
+    """Card dicts (see autoplius_parse.parse_cards) for each regular result card on one search page."""
     html = get(SEARCH_URL.format(make_id=make_id, model_id=model_id, page_nr=page_nr)).text
-    return [(int(listing_id), link) for link, listing_id in LISTING_RE.findall(html)]
+    return parse_cards(html)
 
 
 def listing_pages(models):
