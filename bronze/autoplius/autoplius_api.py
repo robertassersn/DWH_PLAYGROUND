@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import xmltodict
 
-from autoplius_parse import parse_cards
+from autoplius_parse import parse_cards, parse_detail
 from tenacity import (
     retry, retry_if_exception, stop_after_attempt,
     wait_exponential, before_sleep_log,
@@ -185,3 +185,40 @@ def iter_listing_pages(pages, max_workers=LISTING_WORKERS):
             if i % 200 == 0:
                 log.info("[%d/%d] pages done", i, len(pages))
     log.info("Done: %d pages (%d failed)", len(pages), failed)
+
+
+# ---------- listing detail pages ----------
+
+GONE_STATUSES = {404, 410}
+
+
+def fetch_detail(listing_id, url):
+    """(http_status, outcome, parsed) for one listing page; outcome is ok | gone | parse_empty | error.
+
+    gone: 404/410, or a redirect to a page that is not this listing (sold or removed).
+    error: anything get() still raises after its retries (5xx, network, a block over MAX_BLOCK).
+    """
+    try:
+        response = get(url)
+    except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else None
+        return status, ("gone" if status in GONE_STATUSES else "error"), None
+    except Exception as e:                                      # network errors, block give-up
+        log.warning("Detail %s failed: %s", listing_id, e)
+        return None, "error", None
+    if str(listing_id) not in response.url:
+        return response.status_code, "gone", None
+    parsed = parse_detail(response.text)
+    return response.status_code, ("ok" if parsed else "parse_empty"), parsed
+
+
+def iter_details(todo, max_workers=LISTING_WORKERS):
+    """Fetch (listing_id, url) pairs concurrently; yield (listing_id, status, outcome, parsed) as each finishes."""
+    log.info("Fetching %d listing pages with %d workers", len(todo), max_workers)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(fetch_detail, lid, url): lid for lid, url in todo}
+        for i, future in enumerate(as_completed(futures), start=1):
+            listing_id = futures.pop(future)
+            yield (listing_id, *future.result())
+            if i % 100 == 0:
+                log.info("[%d/%d] listing pages done", i, len(todo))
