@@ -1,0 +1,38 @@
+"""Integration tests against the local Postgres (schema autoplius_test, dropped after). Opt in: AUTOPLIUS_TEST_DB=1."""
+import os
+
+import pytest
+
+import autoplius_db as db
+
+pytestmark = pytest.mark.skipif(os.environ.get("AUTOPLIUS_TEST_DB") != "1", reason="set AUTOPLIUS_TEST_DB=1")
+S = "autoplius_test"
+
+
+@pytest.fixture
+def schema():
+    db._execute(f"drop schema if exists {S} cascade; create schema {S};")
+    db._execute(f"""
+        create table {S}.listing_urls (listing_id bigint primary key, url text, job_run_id text, extracted_at timestamptz);
+        create table {S}.listing_detail_fetches (listing_id bigint, fetched_at timestamptz, http_status bigint, outcome text);
+        insert into {S}.listing_urls values
+          (1,'u1','J2',now()), (2,'u2','J2',now()), (3,'u3','J2',now()), (4,'u4','J2',now()), (5,'u5','J1',now() - interval '1 day');
+        insert into {S}.listing_detail_fetches values
+          (1,now(),200,'ok'), (2,now(),404,'gone'), (3,now(),503,'error'), (4,now(),200,'parse_empty');
+    """)
+    yield S
+    db._execute(f"drop schema if exists {S} cascade")
+
+
+def test_todo_skips_ok_and_gone_and_older_jobs(schema):
+    assert db.get_detail_todo(schema=schema) == [(4, "u4"), (3, "u3")]
+    assert db.count_detail_todo(schema=schema) == 2
+
+
+def test_todo_limit(schema):
+    assert db.get_detail_todo(limit=1, schema=schema) == [(4, "u4")]
+
+
+def test_todo_before_first_fetch(schema):
+    db._execute(f"drop table {schema}.listing_detail_fetches")
+    assert [lid for lid, _ in db.get_detail_todo(schema=schema)] == [4, 3, 2, 1]

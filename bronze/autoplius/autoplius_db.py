@@ -4,14 +4,7 @@ import psycopg2
 
 
 def _query(sql, params=None):
-    creds = dlt.secrets["destination.postgres.credentials"]
-    with psycopg2.connect(
-        host=creds["host"],
-        port=creds["port"],
-        dbname=creds["database"],
-        user=creds["username"],
-        password=creds["password"],
-    ) as conn:
+    with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params)
             return cur.fetchall()
@@ -27,8 +20,27 @@ def get_make_ids():
     return [row[0] for row in rows]
 
 
-def _table_exists(table):
-    return _query("select to_regclass(%s) is not null", (f"autoplius.{table}",))[0][0]
+def _connect():
+    creds = dlt.secrets["destination.postgres.credentials"]
+    return psycopg2.connect(
+        host=creds["host"],
+        port=creds["port"],
+        dbname=creds["database"],
+        user=creds["username"],
+        password=creds["password"],
+    )
+
+
+def _execute(sql, params=None):
+    """Run a write statement and commit; returns the affected row count."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.rowcount
+
+
+def _table_exists(table, schema="autoplius"):
+    return _query("select to_regclass(%s) is not null", (f"{schema}.{table}",))[0][0]
 
 
 def get_latest_job_run_id(max_age_hours=None):
@@ -73,3 +85,34 @@ def get_models_with_listings():
         where badge > 0
         order by make_id, id
     """)
+
+
+def _detail_todo_sql(schema, select):
+    """Listings from the latest listing_urls job without an ok or gone detail fetch."""
+    done = ""
+    if _table_exists("listing_detail_fetches", schema):
+        done = f"""and not exists (select 1 from {schema}.listing_detail_fetches f
+                               where f.listing_id = u.listing_id and f.outcome in ('ok', 'gone'))"""
+    return f"""
+        select {select}
+        from {schema}.listing_urls u
+        where u.job_run_id = (select max(job_run_id) from {schema}.listing_urls)
+        {done}
+    """
+
+
+def get_detail_todo(limit=None, schema="autoplius"):
+    """(listing_id, url) still needing a detail fetch, newest listing first."""
+    if not _table_exists("listing_urls", schema):
+        return []
+    sql = _detail_todo_sql(schema, "u.listing_id, u.url") + " order by u.listing_id desc"
+    if limit is not None:
+        sql += " limit %s"
+        return [tuple(r) for r in _query(sql, (limit,))]
+    return [tuple(r) for r in _query(sql)]
+
+
+def count_detail_todo(schema="autoplius"):
+    if not _table_exists("listing_urls", schema):
+        return 0
+    return _query(_detail_todo_sql(schema, "count(*)"))[0][0]
