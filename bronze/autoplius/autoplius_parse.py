@@ -65,3 +65,54 @@ def parse_cards(html):
             "dealer_slug": owner["data-url"].rstrip("/").rsplit("/", 1)[-1] if owner else None,
         })
     return cards
+
+
+SKIP_LABELS = ("Kėbulo numeris (VIN)", "Patikrinkite")   # VIN is never stored; the history row is a link
+
+
+def normalize_phone(raw):
+    """'tel:+370 634 64668' -> '+37063464668'; None unless 8 to 15 digits."""
+    digits = re.sub(r"\D", "", raw or "")
+    return "+" + digits if 8 <= len(digits) <= 15 else None
+
+
+def _detail_params(soup):
+    params, last = {}, None
+    for row in soup.select(".parameter-row"):
+        label, value = _text(row.select_one(".parameter-label")), _text(row.select_one(".parameter-value"))
+        if label is None or value is None:
+            continue
+        if not label:                           # sub-row (e.g. "Įkraunamas (Plug-in)" under fuel)
+            if last:
+                params[last] = f"{params[last]}; {value}"
+            continue
+        last = None
+        if label.startswith(SKIP_LABELS):
+            continue
+        params[label], last = value, label
+    return params
+
+
+def parse_detail(html):
+    """Fields from a listing page, or None when it has no labelled parameter rows (layout change, challenge page)."""
+    soup = BeautifulSoup(html, "html.parser")
+    params = _detail_params(soup)
+    if not params:
+        return None
+    owner = soup.select_one(".owner-name") or soup.select_one(".seller-contact-name")
+    dealer_link = owner.select_one("a[href]") if owner else None
+    contacts = soup.select_one(".js-owner-contacts") or soup.select_one(".js-contacts-parameter") or soup
+    call = soup.select_one('a.js-call-button[href^="tel:"]') or soup.select_one('a.js-contact-sheet-call[href^="tel:"]')
+    price = soup.select_one(".announcement-price .price")
+    return {
+        "params": params,
+        "features": [_text(f) for f in soup.select(".feature-item")],
+        "price_eur": _int(price.contents[0]) if price and price.contents else None,
+        "seller_type": "dealer" if dealer_link else "private",
+        "dealer_name": _text(dealer_link) if dealer_link else None,
+        "dealer_slug": dealer_link["href"].strip("/").rsplit("/", 1)[-1] if dealer_link else None,
+        "seller_city": _text(soup.select_one(".seller-contact-location") or soup.select_one(".owner-location")),
+        "identity_verified": contacts.select_one(".identity-badge.verified") is not None,
+        "vin_given": soup.select_one(".js-show-vin") is not None,
+        "phone": normalize_phone(call["href"]) if call else None,
+    }

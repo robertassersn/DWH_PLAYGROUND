@@ -149,5 +149,6 @@ source = autoplius_source(job_run_id=new_job_run_id())
 #     print(load_info)
 
 
-load_info = pipeline.run(source.with_resources("lookup_values"))
-load_info = pipeline.run(source.with_resources("vehicle_models"))
+if __name__ == "__main__":   # dlt imports this file as module "autoplius" from this folder; importing must not run it
+    load_info = pipeline.run(source.with_resources("lookup_values"))
+    load_info = pipeline.run(source.with_resources("vehicle_models"))
