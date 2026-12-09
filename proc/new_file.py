@@ -183,20 +183,30 @@ def check_and_click_similar_on_load(driver, xpath=SIMILAR_XPATH, timeout=30):
     print(f"No clickable matching element found for {xpath}.")
     return False
 
+import shutil
 
 def make_driver():
     options = uc.ChromeOptions()
     options.add_argument("--start-maximized")
+    options.add_argument("--no-sandbox")
+    options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--disable-gpu")
+    options.add_argument("--window-size=1920,1080")
+    options.add_argument("--headless=new")
 
-    print(f"creating Chrome driver for Chrome {CHROME_VERSION_MAIN}...")
+    drv = "/tmp/chromedriver"
+    if not os.path.exists(drv):
+        shutil.copy("/usr/local/bin/chromedriver", drv)
+        os.chmod(drv, 0o755)
+
     driver = uc.Chrome(
         options=options,
         use_subprocess=False,
-        version_main=CHROME_VERSION_MAIN,
+        browser_executable_path="/usr/local/bin/google-chrome",
+        driver_executable_path=drv,
+        version_main=158,
     )
-    print("driver created")
     return driver
-
 
 def main():
     jobs = get_other_python_jobs()

@@ -1,8 +1,12 @@
-"""autoplius.lt dlt pipeline as an Airflow DAG: one hourly run, same logic as autoplius_runs.main().
+"""autoplius.lt dlt pipeline as an Airflow DAG: back-to-back runs, same logic as autoplius_runs.main().
+
+Schedule @continuous with max_active_runs=1: the next run starts as soon as one ends. A run that
+hits a Cloudflare block waits it out inside the task (autoplius_api rate limiter), so no fixed interval
+is needed; an idle run sleeps IDLE_SLEEP_MIN so the loop does not spin.
 
 choose_step picks what this run's ~800-request Cloudflare budget goes to (search pages,
 listing details, or nothing), then purge_old_phones runs every time.
-The pipeline code is mounted read-only from ../bronze/autoplius.
+The whole repo is mounted read-only at /opt/airflow/dwh; the pipeline code is bronze/autoplius.
 
 Never run this while another autoplius load is running on the same IP (e.g. a manual
 `python bronze\\autoplius\\autoplius_claude.py`): the two would share one request budget.
@@ -14,8 +18,10 @@ from datetime import datetime, timedelta
 
 from airflow.sdk import dag, task
 
-CODE_DIR = "/opt/airflow/bronze/autoplius"
+REPO_DIR = "/opt/airflow/dwh"            # the DWH_PLAYGROUND checkout, read-only
+CODE_DIR = f"{REPO_DIR}/bronze/autoplius"
 HOST_SECRETS = "/opt/airflow/host_dlt/secrets.toml"
+IDLE_SLEEP_MIN = 30
 DLT_PROJECT = "/tmp/autoplius_dlt"   # container-only dlt project dir holding the patched secrets
 
 
@@ -38,7 +44,7 @@ def _setup():
 
 @dag(
     dag_id="autoplius_hourly",
-    schedule="@hourly",
+    schedule="@continuous",
     start_date=datetime(2026, 12, 1),
     catchup=False,
     max_active_runs=1,          # never two loaders at once
@@ -87,7 +93,9 @@ def autoplius_hourly():
 
     @task
     def idle():
-        print("Search is fresh and no listing needs details: nothing to fetch this hour.")
+        import time
+        print(f"Search is fresh and no listing needs details: sleeping {IDLE_SLEEP_MIN} min.")
+        time.sleep(IDLE_SLEEP_MIN * 60)
 
     @task(trigger_rule="none_failed_min_one_success")
     def purge_old_phones():

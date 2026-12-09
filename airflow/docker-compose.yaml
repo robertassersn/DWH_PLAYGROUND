@@ -81,8 +81,8 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
-    # DWH_PLAYGROUND pipeline code, and the host's dlt secrets (read-only; DAGs swap host=localhost for the Docker host)
-    - ${AIRFLOW_PROJ_DIR:-.}/../bronze:/opt/airflow/bronze:ro
+    # the whole DWH_PLAYGROUND repo (bronze, proc, ...), and the host's dlt secrets (read-only; DAGs swap host=localhost for the Docker host)
+    - ${AIRFLOW_PROJ_DIR:-.}/..:/opt/airflow/dwh:ro
     - ${USERPROFILE}/.dlt/secrets.toml:/opt/airflow/host_dlt/secrets.toml:ro
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
