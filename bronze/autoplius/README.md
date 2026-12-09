@@ -45,12 +45,12 @@ Running it again continues the latest job and skips pages already in `listing_pa
 - The to-do list is every listing in the latest `listing_urls` job without an `ok` or `gone` row in `listing_detail_fetches`, newest listing id first. `error` and `parse_empty` listings are tried again on the next run.
 - `run_listing_details()` takes at most `MAX_DETAILS_PER_RUN` (700) listings a run, in chunks of `CHUNK_DETAILS` (200), each committed on its own. If more than 20% of a chunk's pages have no parameter rows (layout change or a challenge page), the run stops instead of filling the tables with blanks.
 - `gone` means a 404/410, or a redirect to a page that isn't the listing. Those are never retried.
-- The first pass is about 49,600 requests, about 62 hours of the ~800 requests/hour budget. After that, only new listings are fetched.
+- The first pass is about 49,600 requests: about 62 hourly runs, spread over about 3 days with the daily search pass. After that, only new listings are fetched.
 - `listing_details_vw` types the common parameters (first_reg, colour, doors, drive, defects, co2_g_km, inspection_valid_to). Raw text stays in `params`, so a parsing fix needs no re-fetch.
 
 ### Phone numbers
 
-Seller phone numbers (dealers and private sellers) are stored only in `listing_phones`, normalised to `+370…`, never next to the other listing data. Private sellers' names are not collected. `purge_old_phones()` runs after each detail run and deletes the number of any listing not seen in a search pass for 30 days, or marked `gone` more than 30 days ago (`PHONE_RETENTION_DAYS`). The VIN itself is never stored, only `vin_given`.
+Seller phone numbers (dealers and private sellers) are stored only in `listing_phones`, normalised to `+370…`, never next to the other listing data. Private sellers' names are not collected. `purge_old_phones()` runs at the end of every run and deletes the number of any listing not seen in a search pass for 30 days (`PHONE_RETENTION_DAYS`). The VIN and SDK code are never stored, only `vin_given`.
 
 ## Tests
 
@@ -96,9 +96,13 @@ python bronze\autoplius\autoplius_claude.py
 
 dlt imports a module named after the current folder. Inside `bronze\autoplius` that is `autoplius.py`, whose pipeline runs now sit under `if __name__ == "__main__"`, so importing it sends no requests and running from either folder is safe.
 
-After the search job finishes, the same command spends the rest of the run on listing pages (`run_listing_details`), then deletes expired phone numbers and refreshes `listing_details_vw`. It prints how many listings still need details; run it again about an hour later until none are left.
+Run it about once an hour. Each run spends one ~800-request budget on one thing (`choose_step`):
 
-This runs `lookup_values`, `vehicle_models`, then the resumable listing job. To run only the listing job:
+1. **search** while the current search job has pages left. When a new job starts, `lookup_values` and `vehicle_models` are refreshed first (about 211 requests), and the page cap shrinks by that much.
+2. **details** once the search job is finished, until the next search pass is due `SEARCH_EVERY_HOURS` (24) after the last search page.
+3. **idle** when the search is fresh and no listing needs details.
+
+Every run ends by deleting expired phone numbers and refreshing `listing_details_vw`. To run only the listing job:
 
 ```python
 import sys

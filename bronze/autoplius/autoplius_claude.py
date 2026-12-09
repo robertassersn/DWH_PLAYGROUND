@@ -27,7 +27,8 @@ LISTING_PAGES_HINTS = dlt.mark.make_hints(    # progress table: one row per fini
 )
 CHUNK_DETAILS = 200          # listing pages per pipeline.run
 MAX_DETAILS_PER_RUN = 700    # same ~800-request budget as the search pass
-EMPTY_STOP_RATIO = 0.20      # more empty pages than this in a chunk: layout change or challenge page, stop
+EMPTY_STOP_RATIO = 0.20      # more empty or failed pages than this in a chunk: layout change or challenge wave, stop
+SEARCH_EVERY_HOURS = 24      # a new search pass starts this long after the last one finished
 FETCH_HINTS = dlt.mark.make_hints(            # one row per detail request: resume and audit log
     table_name="listing_detail_fetches", write_disposition="append",
 )
@@ -174,14 +175,41 @@ def run_listing_details(pipeline, max_requests=MAX_DETAILS_PER_RUN, chunk_size=C
         pipeline.run(source.with_resources("listing_details"))
         totals.update(stats)
         log.info("Detail chunk loaded: %d/%d (%s)", start + len(chunk), len(todo), dict(stats))
-        if stats["parse_empty"] > EMPTY_STOP_RATIO * len(chunk):
-            log.warning("Stopping: %d of %d pages in this chunk had no parameters (layout change or challenge page?)",
-                        stats["parse_empty"], len(chunk))
-            break
+        for outcome in ("parse_empty", "error"):
+            if stats[outcome] > EMPTY_STOP_RATIO * len(chunk):
+                log.warning("Stopping: %d of %d pages in this chunk were %s (layout change or challenge pages?)",
+                            stats[outcome], len(chunk), outcome)
+                break
+        else:
+            continue
+        break
     left = db.count_detail_todo()
     log.info("Detail run done: %d requests (%s), %.0f min blocked, %d listings left",
              sum(totals.values()), dict(totals), (api.limiter.blocked_seconds - blocked_before) / 60, left)
     return left
+
+
+def choose_step(search_pages_left, hours_since_search, details_left):
+    """What this run spends its ~800-request budget on: "search", "details" or "idle".
+
+    An unfinished search job comes first. Once it is done, detail pages get the runs until
+    the next daily search pass is due (SEARCH_EVERY_HOURS after the last search page).
+    """
+    if search_pages_left > 0:
+        return "search"
+    if hours_since_search is None or hours_since_search >= SEARCH_EVERY_HOURS:
+        return "search"
+    return "details" if details_left > 0 else "idle"
+
+
+def search_status():
+    """(pages left in the current search job, hours since its last page was fetched or None)."""
+    job_run_id = db.get_latest_job_run_id(max_age_hours=RESUME_WITHIN_HOURS)
+    if not job_run_id:
+        return 0, db.hours_since_last_search_page()
+    pages = api.listing_pages(db.get_models_with_listings())
+    done = db.get_done_pages(job_run_id)
+    return sum(1 for p in pages if p not in done), db.hours_since_last_search_page()
 
 
 def create_pipeline():
@@ -198,16 +226,21 @@ def new_job_run_id():
 
 if __name__ == "__main__":
     pipeline = create_pipeline()
-    source = autoplius_source(job_run_id=new_job_run_id())
-    for resource in ("lookup_values", "vehicle_models"):
-        print(pipeline.run(source.with_resources(resource)))
-    left = run_listing_urls(pipeline, max_pages=MAX_PAGES_PER_RUN)
-    if left:
-        print(f"{left} pages left in this job: run again in about an hour to continue")
-    else:
-        # search pass finished: spend this run's budget on listing pages instead
+    pages_left, hours_since = search_status()
+    step = choose_step(pages_left, hours_since, db.count_detail_todo())
+    log.info("This run: %s (search pages left %d, hours since last search page %s)", step, pages_left, hours_since)
+    if step == "search":
+        budget = MAX_PAGES_PER_RUN
+        if pages_left == 0:                   # a new job: refresh makes/models first (one request per make)
+            source = autoplius_source(job_run_id=new_job_run_id())
+            for resource in ("lookup_values", "vehicle_models"):
+                print(pipeline.run(source.with_resources(resource)))
+            budget -= len(db.get_make_ids()) + 1
+        left = run_listing_urls(pipeline, max_pages=budget)
+        if left:
+            print(f"{left} search pages left in this job: run again in about an hour")
+    elif step == "details":
         details_left = run_listing_details(pipeline)
-        db.purge_old_phones()
-        db.ensure_listing_details_view()
-        if details_left:
-            print(f"{details_left} listings still need details: run again in about an hour to continue")
+        print(f"{details_left} listings still need details: run again in about an hour")
+    db.purge_old_phones()
+    db.ensure_listing_details_view()

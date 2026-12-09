@@ -59,3 +59,21 @@ def test_run_stops_when_too_many_empty_pages(monkeypatch):
     pipeline = FakePipeline()
     ac.run_listing_details(pipeline, max_requests=400, chunk_size=200)
     assert len(pipeline.runs) == 1            # 50 of 200 empty (25%) > 20%: stop after the first chunk
+
+
+def test_run_stops_when_too_many_errors(monkeypatch):
+    monkeypatch.setattr(ac.db, "get_detail_todo", lambda limit=None, schema="autoplius": [(i, "u") for i in range(400)])
+    monkeypatch.setattr(ac.db, "count_detail_todo", lambda schema="autoplius": 400)
+    monkeypatch.setattr(ac.api, "iter_details",
+                        lambda t, **kw: iter([(lid, 403, "error", None) if lid % 2 else (lid, 200, "ok", PARSED) for lid, _ in t]))
+    pipeline = FakePipeline()
+    ac.run_listing_details(pipeline, max_requests=400, chunk_size=200)
+    assert len(pipeline.runs) == 1
+
+
+def test_choose_step():
+    assert ac.choose_step(search_pages_left=10, hours_since_search=1, details_left=500) == "search"
+    assert ac.choose_step(search_pages_left=0, hours_since_search=3, details_left=500) == "details"
+    assert ac.choose_step(search_pages_left=0, hours_since_search=25, details_left=500) == "search"
+    assert ac.choose_step(search_pages_left=0, hours_since_search=3, details_left=0) == "idle"
+    assert ac.choose_step(search_pages_left=0, hours_since_search=None, details_left=0) == "search"

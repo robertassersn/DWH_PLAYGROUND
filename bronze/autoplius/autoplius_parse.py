@@ -67,7 +67,7 @@ def parse_cards(html):
     return cards
 
 
-SKIP_LABELS = ("Kėbulo numeris (VIN)", "Patikrinkite")   # VIN is never stored; the history row is a link
+SKIP_LABELS = ("Kėbulo numeris (VIN)", "SDK", "Patikrinkite")   # VIN and SDK code are never stored; the history row is a link
 
 
 def normalize_phone(raw):
@@ -107,7 +107,7 @@ def parse_detail(html):
     return {
         "params": params,
         "features": [_text(f) for f in soup.select(".feature-item")],
-        "price_eur": _int(price.contents[0]) if price and price.contents else None,
+        "price_eur": _int(price.find(string=True, recursive=False)) if price else None,
         "seller_type": "dealer" if dealer_link else "private",
         "dealer_name": _text(dealer_link) if dealer_link else None,
         "dealer_slug": dealer_link["href"].strip("/").rsplit("/", 1)[-1] if dealer_link else None,

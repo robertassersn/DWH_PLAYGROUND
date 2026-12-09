@@ -71,3 +71,14 @@ def test_details_view_types_params(schema):
     row = db._query(f"select colour, doors, drive, co2_g_km, inspection_valid_to, first_reg, defects, price_eur "
                     f"from {schema}.listing_details_vw")[0]
     assert row == ("Balta", "4/5", "Priekiniai", 116, "2027-08", "2015-12", None, 100)
+
+
+def test_details_view_before_dealer_columns_exist(schema):
+    db._execute(f"""create table {schema}.listing_details (listing_id bigint, params jsonb, price_eur bigint, seller_type text);
+                    insert into {schema}.listing_details values (1, '{{"Spalva": "Balta"}}', 5, 'private');""")
+    db.ensure_listing_details_view(schema=schema)
+    assert db._query(f"select colour, dealer_name from {schema}.listing_details_vw") == [("Balta", None)]
+
+
+def test_details_view_without_table(schema):
+    db.ensure_listing_details_view(schema=schema)      # no listing_details yet: nothing to do, no error

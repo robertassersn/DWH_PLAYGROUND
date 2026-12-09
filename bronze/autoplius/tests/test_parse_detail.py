@@ -41,3 +41,13 @@ def test_no_parameter_rows_is_empty():
 def test_normalize_phone():
     assert normalize_phone("tel:+370 634 64668") == "+37063464668"
     assert normalize_phone("abc") is None
+
+
+def test_sdk_code_never_stored(load):
+    assert "SDK" not in parse_detail(load("detail_dealer.html"))["params"]
+
+
+def test_price_with_leading_child_element():
+    html = ('<div class="parameter-row"><div class="parameter-label">Rida</div><div class="parameter-value">1 km</div></div>'
+            '<div class="announcement-price"><div class="price"><span class="old">9 999 €</span> 8 888 €</div></div>')
+    assert parse_detail(html)["price_eur"] is not None

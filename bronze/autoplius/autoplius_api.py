@@ -210,7 +210,11 @@ def fetch_detail(listing_id, url):
         return None, "error", None
     if str(listing_id) not in response.url:
         return response.status_code, "gone", None
-    parsed = parse_detail(response.text)
+    try:
+        parsed = parse_detail(response.text)
+    except Exception as e:                                      # a layout surprise must not sink the chunk
+        log.warning("Detail %s: parse failed: %r", listing_id, e)
+        return response.status_code, "error", None
     return response.status_code, ("ok" if parsed else "parse_empty"), parsed
 
 

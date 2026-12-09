@@ -69,6 +69,13 @@ def get_latest_job_run_id(max_age_hours=None):
     return job_run_id
 
 
+def hours_since_last_search_page():
+    """Hours since the newest listing_pages row was fetched, or None before the first search job."""
+    if not _table_exists("listing_pages"):
+        return None
+    return _query("select extract(epoch from now() - max(fetched_at)) / 3600 from autoplius.listing_pages")[0][0]
+
+
 def get_done_pages(job_run_id):
     """{(make_id, model_id, page_nr)} already loaded for this job."""
     if not job_run_id or not _table_exists("listing_pages"):
@@ -149,7 +156,13 @@ def purge_old_phones(days=PHONE_RETENTION_DAYS, schema="autoplius"):
 
 
 def ensure_listing_details_view(schema="autoplius"):
-    """listing_details_vw: typed columns pulled out of params, so a parsing fix never needs a re-fetch."""
+    """listing_details_vw: typed columns pulled out of params, so a parsing fix never needs a re-fetch.
+
+    Columns are read through to_jsonb(d), so the view works before dlt has created columns
+    that were always empty so far (e.g. dealer_name in an all-private first batch).
+    """
+    if not _table_exists("listing_details", schema):
+        return
     _execute(f"""
         create or replace view {schema}.listing_details_vw as
         select
@@ -161,7 +174,16 @@ def ensure_listing_details_view(schema="autoplius"):
             d.params ->> 'Defektai' as defects,
             nullif(regexp_replace(d.params ->> 'CO₂ emisija, g/km', '[^0-9]', '', 'g'), '')::int as co2_g_km,
             d.params ->> 'Tech. apžiūra iki' as inspection_valid_to,
-            d.price_eur, d.seller_type, d.dealer_name, d.dealer_slug, d.seller_city,
-            d.identity_verified, d.vin_given, d.features, d.params, d.fetched_at
+            (j ->> 'price_eur')::int as price_eur,
+            j ->> 'seller_type' as seller_type,
+            j ->> 'dealer_name' as dealer_name,
+            j ->> 'dealer_slug' as dealer_slug,
+            j ->> 'seller_city' as seller_city,
+            (j ->> 'identity_verified')::boolean as identity_verified,
+            (j ->> 'vin_given')::boolean as vin_given,
+            j -> 'features' as features,
+            d.params,
+            (j ->> 'fetched_at')::timestamptz as fetched_at
         from {schema}.listing_details d
+        cross join lateral to_jsonb(d) as j
     """)

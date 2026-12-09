@@ -69,3 +69,11 @@ def test_iter_details_yields_every_listing(monkeypatch):
     monkeypatch.setattr(api, "fetch_detail", lambda lid, url: (200, "ok", {"id": lid}))
     got = sorted(api.iter_details([(1, "u1"), (2, "u2"), (3, "u3")], max_workers=2))
     assert got == [(1, 200, "ok", {"id": 1}), (2, 200, "ok", {"id": 2}), (3, 200, "ok", {"id": 3})]
+
+
+def test_parse_exception_is_error(monkeypatch):
+    patch_get(monkeypatch, FakeResponse(text="<html></html>"))
+    def boom(html):
+        raise TypeError("layout surprise")
+    monkeypatch.setattr(api, "parse_detail", boom)
+    assert api.fetch_detail(33081940, URL) == (200, "error", None)
