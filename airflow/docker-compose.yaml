@@ -184,6 +184,30 @@ services:
       # Required to handle warm shutdown of the celery workers properly
       # See https://airflow.apache.org/docs/docker-stack/entrypoint.html#signal-propagation
       DUMB_INIT_SETSID: "0"
+      # NVIDIA GPU (RTX 4070 via Docker Desktop / WSL2): compute + graphics for CUDA and Chrome
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      # OpenGL on the GPU through WSL's D3D12 (Mesa d3d12 driver needs libd3d12.so from /usr/lib/wsl/lib).
+      # Chrome uses it when started on an X display (Xvfb) with --use-angle=gl
+      LD_LIBRARY_PATH: /usr/lib/wsl/lib
+      GALLIUM_DRIVER: d3d12
+      MESA_D3D12_DEFAULT_ADAPTER_NAME: NVIDIA
+    volumes:
+      - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
+      - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+      - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
+      - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+      - ${AIRFLOW_PROJ_DIR:-.}/..:/opt/airflow/dwh:ro
+      - ${USERPROFILE}/.dlt/secrets.toml:/opt/airflow/host_dlt/secrets.toml:ro
+      - /usr/lib/wsl:/usr/lib/wsl:ro     # WSL GPU user-mode libs inside the Docker Desktop VM
+    # tasks run in the worker, so it gets the GPU
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     restart: always
     depends_on:
       <<: *airflow-common-depends-on

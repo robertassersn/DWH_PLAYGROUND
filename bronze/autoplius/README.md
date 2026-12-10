@@ -70,8 +70,10 @@ All requests go through one `RateLimiter` shared by every thread (settings at th
 |---|---|---|
 | `REQUESTS_PER_SECOND` | 1.5 | pace of request starts across all threads; lowering it does not avoid the ~800 limit |
 | `LISTING_WORKERS` | 4 | threads, to overlap network latency (they don't raise the pace) |
-| `QUIET_FIRST` | 300 | seconds of silence after a 429 before the first probe |
-| `MAX_PROBE_GAP` | 300 | then a probe every 5 minutes until the block lifts |
+| `QUIET_FIRST` | 180 | seconds of silence after a 429 before the first probe |
+| `PROBE_GAP` | 180 | then a probe every 3 minutes |
+| `BACKOFF_AFTER` | 3 | after this many probes in a row that are still blocked, the gap doubles each probe (6, 12 min) |
+| `MAX_PROBE_GAP` | 720 | up to 12 minutes, until the block lifts |
 | `MAX_BLOCK` | 14400 | after 4 hours a page is given up; the next run fetches it again |
 
 While blocked, all workers wait and one request at a time probes; every probe is logged with how long the block has lasted. At 1.5 req/s about 800 pages take 9 minutes, so a full job (~3,400 pages) takes about 4 blocks, roughly 4 hours: per IP, plan for about 800 requests per hour.

@@ -11,35 +11,13 @@ The whole repo is mounted read-only at /opt/airflow/dwh; the pipeline code is br
 Never run this while another autoplius load is running on the same IP (e.g. a manual
 `python bronze\\autoplius\\autoplius_claude.py`): the two would share one request budget.
 """
-import os
-import sys
-import tomllib
 from datetime import datetime, timedelta
 
 from airflow.sdk import dag, task
 
-REPO_DIR = "/opt/airflow/dwh"            # the DWH_PLAYGROUND checkout, read-only
-CODE_DIR = f"{REPO_DIR}/bronze/autoplius"
-HOST_SECRETS = "/opt/airflow/host_dlt/secrets.toml"
+from autoplius_common import POOL, _setup
+
 IDLE_SLEEP_MIN = 30
-DLT_PROJECT = "/tmp/autoplius_dlt"   # container-only dlt project dir holding the patched secrets
-
-
-def _setup():
-    """Make the pipeline modules importable and point dlt's Postgres at the Docker host."""
-    with open(HOST_SECRETS, "rb") as f:
-        secrets = tomllib.load(f)
-    creds = secrets["destination"]["postgres"]["credentials"]
-    if creds.get("host") in ("localhost", "127.0.0.1"):
-        creds["host"] = "host.docker.internal"
-    os.makedirs(f"{DLT_PROJECT}/.dlt", exist_ok=True)
-    with open(f"{DLT_PROJECT}/.dlt/secrets.toml", "w") as f:
-        f.write("[destination.postgres.credentials]\n")
-        for key, value in creds.items():
-            f.write(f"{key} = {value!r}\n" if isinstance(value, str) else f"{key} = {value}\n")
-    os.chdir(DLT_PROJECT)     # dlt reads ./.dlt/secrets.toml from the working directory
-    if CODE_DIR not in sys.path:
-        sys.path.insert(0, CODE_DIR)
 
 
 @dag(
@@ -66,7 +44,7 @@ def autoplius_hourly():
         print(f"step={step} search_pages_left={pages_left} hours_since_search={hours_since} details_left={details_left}")
         return step
 
-    @task(execution_timeout=timedelta(hours=6))
+    @task(execution_timeout=timedelta(hours=6), pool=POOL)
     def search():
         _setup()
         import autoplius_claude as ap
@@ -83,7 +61,7 @@ def autoplius_hourly():
         left = runs.run_listing_urls(pipeline, max_pages=budget)
         print(f"{left} search pages left in this job")
 
-    @task(execution_timeout=timedelta(hours=6))
+    @task(execution_timeout=timedelta(hours=6), pool=POOL)
     def details():
         _setup()
         import autoplius_claude as ap
