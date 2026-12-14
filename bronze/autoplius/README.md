@@ -7,10 +7,10 @@ dlt pipeline that loads reference data and listing links from [autoplius.lt](htt
 | File | What it holds |
 |---|---|
 | `autoplius_claude.py` | dlt only: the `autoplius` source, its resources, table hints and the pipeline; running it calls `autoplius_runs.main()` |
-| `autoplius_runs.py` | run logic: which work a run does (`choose_step`), request budgets, chunking and resuming (`run_listing_urls`, `run_listing_details`) |
-| `autoplius_api.py` | everything that talks to autoplius.lt: headers, retries, the shared rate limiter, endpoint fetchers, XML/HTML parsing, the concurrent page fetcher |
-| `autoplius_db.py` | reads from the `autoplius` schema that earlier resources loaded; phone retention cleanup |
-| `autoplius_parse.py` | HTML parsing of search cards and listing pages (pure functions, tested in `tests/`) |
+| `functions/autoplius_runs.py` | run logic: which work a run does (`choose_step`), request budgets, chunking and resuming (`run_listing_urls`, `run_listing_details`) |
+| `functions/autoplius_api.py` | everything that talks to autoplius.lt: headers, retries, the shared rate limiter, endpoint fetchers, XML/HTML parsing, the concurrent page fetcher |
+| `functions/autoplius_db.py` | reads from the `autoplius` schema that earlier resources loaded; phone retention cleanup |
+| `functions/autoplius_parse.py` | HTML parsing of search cards and listing pages (pure functions, tested in `tests/`) |
 | `autoplius.py` | the original single-file version (`lookup_values`, `vehicle_models`); kept as is, except its runs only start when executed directly |
 
 ## Resources and tables
@@ -47,7 +47,15 @@ Running it again continues the latest job and skips pages already in `listing_pa
 - `run_listing_details()` takes at most `MAX_DETAILS_PER_RUN` (700) listings a run, in chunks of `CHUNK_DETAILS` (200), each committed on its own. If more than 20% of a chunk's pages have no parameter rows (layout change or a challenge page), the run stops instead of filling the tables with blanks.
 - `gone` means a 404/410, or a redirect to a page that isn't the listing. Those are never retried.
 - The first pass is about 49,600 requests: about 62 hourly runs, spread over about 3 days with the daily search pass. After that, only new listings are fetched.
-- Page labels map to columns in `PARAM_COLUMNS` (`autoplius_parse.py`). A label not in it lands in `listing_details__other_params`; add it to the map to get a column. No column holds json; `listing_snapshots` badges are the child table `listing_snapshots__badges`.
+- Page labels map to columns in `PARAM_COLUMNS` (`functions/autoplius_parse.py`). A label not in it lands in `listing_details__other_params`; add it to the map to get a column. No column holds json; `listing_snapshots` badges are the child table `listing_snapshots__badges`.
+
+### Descriptions
+
+`listing_details.description` holds the seller's free text (`.announcement-description`), line breaks kept. Phone numbers typed into it are replaced by `[phone]`, so numbers stay only in `listing_phones`. A page without a description stores `""`; `null` means the listing was loaded before descriptions were collected (2026-12-14).
+
+Backfill: the detail to-do list also takes listings of the latest search job whose `description` is null (and that are not gone), after all new listings. Each one is fetched again once and gets its description; the merge on `listing_id` refreshes the rest of its row too.
+
+The folder holds only the pipeline (`autoplius_claude.py`, and the original `autoplius.py`); helper modules are in `functions/`.
 
 ### Phone numbers
 
@@ -64,15 +72,15 @@ autoplius.lt sits behind Cloudflare, which answers `429 Too Many Requests` and b
 - **The limit is a request count, not a speed or concurrency.** Blocks came after about 800 requests per IP at 2.4 req/s, at 1.5 req/s, with 4 parallel workers and with a single sequential worker alike.
 - **A block lasts about 50 minutes on its own (measured 2026-12-09).** Two blocks, at 08:10 and 09:11, cleared after about 52 and 50 minutes. Nobody opened the site during them, and both cleared while we probed every 5 minutes, so probes at that rate do not extend a block. (On 2026-12-08, probing once a minute appeared to keep a block going; that was not retested.) Opening the site in a browser by hand lifted a block at once.
 
-All requests go through one `RateLimiter` shared by every thread (settings at the top of `autoplius_api.py`):
+All requests go through one `RateLimiter` shared by every thread (settings at the top of `functions/autoplius_api.py`):
 
 | Setting | Value | Meaning |
 |---|---|---|
-| `REQUESTS_PER_SECOND` | 1.5 | pace of request starts across all threads; lowering it does not avoid the ~800 limit |
+| `REQUESTS_PER_SECOND` | 4 | pace of request starts across all threads (was 1.5 until 2026-12-10); lowering it does not avoid the ~800 limit |
 | `LISTING_WORKERS` | 4 | threads, to overlap network latency (they don't raise the pace) |
-| `QUIET_FIRST` | 180 | seconds of silence after a 429 before the first probe |
-| `PROBE_GAP` | 180 | then a probe every 3 minutes |
-| `BACKOFF_AFTER` | 3 | after this many probes in a row that are still blocked, the gap doubles each probe (6, 12 min) |
+| `QUIET_FIRST` | 120 | seconds of silence after a 429 before the first probe |
+| `PROBE_GAP` | 120 | then a probe every 2 minutes |
+| `BACKOFF_AFTER` | 3 | after this many probes in a row that are still blocked, the gap doubles each probe (4, 8, 12 min) |
 | `MAX_PROBE_GAP` | 720 | up to 12 minutes, until the block lifts |
 | `MAX_BLOCK` | 14400 | after 4 hours a page is given up; the next run fetches it again |
 

@@ -63,3 +63,20 @@ def test_drop_old_view(schema):
                 f"create view {schema}.listing_details_vw as select * from {schema}.listing_details;")
     db.drop_listing_details_view(schema=schema)
     assert not db._table_exists("listing_details_vw", schema)
+
+
+def test_backfill_after_new_listings(schema):
+    # 1 ok without description (backfill), 6 ok with description (done), 7 ok then gone (skip)
+    db._execute(f"""
+        create table {schema}.listing_details (listing_id bigint, description text);
+        insert into {schema}.listing_urls values (6,'u6','J2',now()), (7,'u7','J2',now());
+        insert into {schema}.listing_detail_fetches values (6,now(),200,'ok'), (7,now(),200,'ok'), (7,now(),404,'gone');
+        insert into {schema}.listing_details values (1,null), (6,'Puiki'), (7,null);
+    """)
+    assert db.get_detail_todo(schema=schema) == [(4, "u4"), (3, "u3"), (1, "u1")]
+    assert db.count_detail_todo(schema=schema) == 3
+
+
+def test_backfill_before_description_column_exists(schema):
+    db._execute(f"create table {schema}.listing_details (listing_id bigint); insert into {schema}.listing_details values (1);")
+    assert [lid for lid, _ in db.get_detail_todo(schema=schema)] == [4, 3, 1]

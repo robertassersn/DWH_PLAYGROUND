@@ -98,25 +98,44 @@ def get_models_with_listings():
     """)
 
 
-def _detail_todo_sql(schema, select):
-    """Listings from the latest listing_urls job without an ok or gone detail fetch."""
-    done = ""
-    if _table_exists("listing_detail_fetches", schema):
-        done = f"""and not exists (select 1 from {schema}.listing_detail_fetches f
-                               where f.listing_id = u.listing_id and f.outcome in ('ok', 'gone'))"""
-    return f"""
-        select {select}
-        from {schema}.listing_urls u
-        where u.job_run_id = (select max(job_run_id) from {schema}.listing_urls)
-        {done}
+def _column_exists(table, column, schema="autoplius"):
+    return _query("""select exists (select 1 from information_schema.columns
+                                     where table_schema = %s and table_name = %s and column_name = %s)""",
+                  (schema, table, column))[0][0]
+
+
+def _detail_todo_parts(schema):
+    """(where, new_first) SQL for listings of the latest listing_urls job that need a detail fetch.
+
+    New: no ok or gone fetch yet. Backfill: loaded before descriptions were collected
+    (listing_details.description is null, or the column doesn't exist yet) and not gone since.
+    new_first sorts new listings before the backfill.
     """
+    latest = f"u.job_run_id = (select max(job_run_id) from {schema}.listing_urls)"
+    if not _table_exists("listing_detail_fetches", schema):
+        return latest, "0 + 0"
+    fetched = lambda outcomes: f"""exists (select 1 from {schema}.listing_detail_fetches f
+                                       where f.listing_id = u.listing_id and f.outcome in ({outcomes}))"""
+    new = "not " + fetched("'ok', 'gone'")
+    backfill, gone = "false", fetched("'gone'")
+    if _table_exists("listing_details", schema):
+        no_desc = "d.description is null" if _column_exists("listing_details", "description", schema) else "true"
+        backfill = f"""(exists (select 1 from {schema}.listing_details d where d.listing_id = u.listing_id and {no_desc})
+                        and not {gone})"""
+    return f"{latest} and ({new} or {backfill})", f"case when {new} then 0 else 1 end"
+
+
+def _detail_todo_sql(schema, select):
+    where, _ = _detail_todo_parts(schema)
+    return f"select {select} from {schema}.listing_urls u where {where}"
 
 
 def get_detail_todo(limit=None, schema="autoplius"):
-    """(listing_id, url) still needing a detail fetch, newest listing first."""
+    """(listing_id, url) still needing a detail fetch: new listings first, then the description backfill, newest first."""
     if not _table_exists("listing_urls", schema):
         return []
-    sql = _detail_todo_sql(schema, "u.listing_id, u.url") + " order by u.listing_id desc"
+    where, new_first = _detail_todo_parts(schema)
+    sql = f"select u.listing_id, u.url from {schema}.listing_urls u where {where} order by {new_first}, u.listing_id desc"
     if limit is not None:
         sql += " limit %s"
         return [tuple(r) for r in _query(sql, (limit,))]

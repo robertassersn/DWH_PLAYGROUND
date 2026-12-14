@@ -6,7 +6,11 @@ Run with: python bronze\autoplius\autoplius_claude.py (or this file).
 import logging
 from collections import Counter
 
-import autoplius_api as api
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # autoplius_claude.py, one level up
+import autoplius_api as api  # noqa: E402
 import autoplius_db as db
 from autoplius_claude import autoplius_source, create_pipeline, new_job_run_id
 

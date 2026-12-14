@@ -171,6 +171,23 @@ def _features(soup):
     return features
 
 
+# Lithuanian phone numbers as sellers type them in free text: +370 6xx xxxxx, 8 6xx xxxxx, 86xxxxxxx, ...
+TEXT_PHONE_RE = re.compile(r"(?<![\d+])(?:\+\s*370|370|8)(?:[\s\-().]*\d){7,8}(?!\d)")
+
+
+def _description(soup):
+    """The seller's free text, line breaks kept, phone numbers replaced by [phone] (numbers live only in
+    listing_phones); "" when the page has no description, so the backfill knows the page was read."""
+    node = soup.select_one(".announcement-description")
+    if node is None:
+        return ""
+    for br in node.find_all("br"):
+        br.replace_with("\n")
+    lines = (" ".join(line.split()) for line in node.get_text().splitlines())
+    text = "\n".join(line for line in lines if line)
+    return TEXT_PHONE_RE.sub("[phone]", text)
+
+
 def parse_detail(html):
     """Flat columns from a listing page (lists become dlt child tables), or None when it has no labelled parameter rows."""
     soup = BeautifulSoup(html, "html.parser")
@@ -193,5 +210,6 @@ def parse_detail(html):
         "seller_city": _text(soup.select_one(".seller-contact-location") or soup.select_one(".owner-location")),
         "identity_verified": contacts.select_one(".identity-badge.verified") is not None,
         "vin_given": soup.select_one(".js-show-vin") is not None,
+        "description": _description(soup),
         "phone": normalize_phone(call["href"]) if call else None,
     }

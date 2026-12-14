@@ -81,3 +81,20 @@ def test_price_with_leading_child_element():
     html = ('<div class="parameter-row"><div class="parameter-label">Rida</div><div class="parameter-value">1 km</div></div>'
             '<div class="announcement-price"><div class="price"><span class="old">9 999 €</span> 8 888 €</div></div>')
     assert parse_detail(html)["price_eur"] is not None
+
+
+def test_description_keeps_lines_and_hides_phones():
+    from bs4 import BeautifulSoup
+    from autoplius_parse import _description
+    html = ('<div class="announcement-description js-comment-body">Puiki būklė ,  dokumentai vokiški.<br/>\n\n'
+            'Skambinkite +370 612 34567 arba 8 612 34567, 861234567.<br/>Rida 180000 km, kaina 8500 Eur</div>')
+    assert _description(BeautifulSoup(html, "html.parser")) == (
+        "Puiki būklė , dokumentai vokiški.\n"
+        "Skambinkite [phone] arba [phone], [phone].\n"
+        "Rida 180000 km, kaina 8500 Eur")
+
+
+def test_description_missing_is_empty_string():
+    from bs4 import BeautifulSoup
+    from autoplius_parse import _description
+    assert _description(BeautifulSoup("<div></div>", "html.parser")) == ""

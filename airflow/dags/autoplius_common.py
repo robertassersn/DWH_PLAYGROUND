@@ -27,5 +27,6 @@ def _setup():
         for key, value in creds.items():
             f.write(f"{key} = {value!r}\n" if isinstance(value, str) else f"{key} = {value}\n")
     os.chdir(DLT_PROJECT)     # dlt reads ./.dlt/secrets.toml from the working directory
-    if CODE_DIR not in sys.path:
-        sys.path.insert(0, CODE_DIR)
+    for path in (f"{CODE_DIR}/functions", CODE_DIR):     # helper modules live in functions/
+        if path not in sys.path:
+            sys.path.insert(0, path)

@@ -1,17 +1,20 @@
 """dlt source for autoplius.lt: only resources and the pipeline live here.
 
-HTTP/parsing is in autoplius_api.py, reads from Postgres in autoplius_db.py.
+HTTP/parsing is in functions/autoplius_api.py, reads from Postgres in functions/autoplius_db.py.
 Run order matters: lookup_values -> vehicle_models -> listing_urls
 (each one reads what the previous one loaded).
 """
 import logging
+import sys
 from collections import Counter
+from pathlib import Path
 from datetime import datetime, timezone
 
 import dlt
 
-import autoplius_api as api
-import autoplius_db as db
+sys.path.insert(0, str(Path(__file__).resolve().parent / "functions"))   # helpers live in functions/
+import autoplius_api as api  # noqa: E402
+import autoplius_db as db  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("autoplius")
