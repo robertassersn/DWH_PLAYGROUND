@@ -3,6 +3,7 @@ import dlt
 import logging
 
 import psycopg2
+from psycopg2.extras import execute_values
 
 log = logging.getLogger("autoplius")
 
@@ -146,6 +147,60 @@ def count_detail_todo(schema="autoplius"):
     if not _table_exists("listing_urls", schema):
         return 0
     return _query(_detail_todo_sql(schema, "count(*)"))[0][0]
+
+
+FEATURES_DDL = """
+    create table if not exists {schema}.features (
+        feature_id integer primary key,          -- the site's id (lookup_values key 'features'); 100000+ if not in it
+        "group" text,                            -- section on the listing page, e.g. Salonas
+        name text not null unique
+    );
+    create table if not exists {schema}.listing_features (
+        listing_id bigint not null,
+        feature_id integer not null references {schema}.features (feature_id),
+        primary key (listing_id, feature_id)
+    );
+"""
+NEW_FEATURE_ID_FROM = 100000
+
+
+def write_listing_features(features_by_listing, schema="autoplius"):
+    """Store each listing's equipment as (listing_id, feature_id) rows, replacing what it had.
+
+    features_by_listing: {listing_id: [{"group", "name"}, ...]} for listings whose page loaded (an empty
+    list clears the listing). Names map to the site's feature ids from lookup_values; a name not in it gets
+    an id from NEW_FEATURE_ID_FROM up. One transaction. Returns rows written.
+    """
+    if not features_by_listing:
+        return 0
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(FEATURES_DDL.format(schema=schema))
+            cur.execute(f"select lower(name), feature_id from {schema}.features")
+            ids = dict(cur.fetchall())
+            cur.execute(f"select lower(title), id::int from {schema}.lookup_values where key = 'features'")
+            site_ids = dict(cur.fetchall())
+            new = {}
+            for features in features_by_listing.values():
+                for f in features:
+                    key = f["name"].lower()
+                    if key not in ids and key not in new:
+                        new[key] = (site_ids.get(key), f["group"], f["name"])
+            for key, (site_id, group, name) in new.items():
+                if site_id is None:
+                    cur.execute(f"select greatest(coalesce(max(feature_id), 0) + 1, %s) from {schema}.features",
+                                (NEW_FEATURE_ID_FROM,))
+                    site_id = cur.fetchone()[0]
+                    log.warning("Feature not in the site's lookup: %r (%s), stored as feature_id %d", name, group, site_id)
+                cur.execute(f"""insert into {schema}.features (feature_id, "group", name) values (%s, %s, %s)
+                                on conflict (feature_id) do update set "group" = excluded."group", name = excluded.name""",
+                            (site_id, group, name))
+                ids[key] = site_id
+            rows = sorted({(lid, ids[f["name"].lower()]) for lid, fs in features_by_listing.items() for f in fs})
+            cur.execute(f"delete from {schema}.listing_features where listing_id = any(%s)", (list(features_by_listing),))
+            if rows:
+                execute_values(cur, f"insert into {schema}.listing_features (listing_id, feature_id) values %s", rows)
+    return len(rows)
 
 
 PHONE_RETENTION_DAYS = 30

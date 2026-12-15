@@ -80,3 +80,20 @@ def test_backfill_after_new_listings(schema):
 def test_backfill_before_description_column_exists(schema):
     db._execute(f"create table {schema}.listing_details (listing_id bigint); insert into {schema}.listing_details values (1);")
     assert [lid for lid, _ in db.get_detail_todo(schema=schema)] == [4, 3, 1]
+
+
+def test_write_listing_features(schema):
+    db._execute(f"""
+        create table {schema}.lookup_values (key text, id text, title text);
+        insert into {schema}.lookup_values values ('features','7','Daugiafunkcinis vairas'), ('features','22','Odinis salonas');
+    """)
+    salonas = lambda name: {"group": "Salonas", "name": name}
+    assert db.write_listing_features({1: [salonas("Daugiafunkcinis vairas"), salonas("Odinis salonas")],
+                                      2: [salonas("Odinis salonas"), salonas("Naujas daiktas")]}, schema=schema) == 4
+    rows = db._query(f"select listing_id, feature_id from {schema}.listing_features order by 1, 2")
+    assert rows == [(1, 7), (1, 22), (2, 22), (2, 100000)]
+    assert db._query(f'select feature_id, "group", name from {schema}.features where feature_id = 100000') == [
+        (100000, "Salonas", "Naujas daiktas")]
+    # a re-fetch replaces the listing's set; an empty list clears it
+    db.write_listing_features({1: [salonas("Odinis salonas")], 2: []}, schema=schema)
+    assert db._query(f"select listing_id, feature_id from {schema}.listing_features order by 1, 2") == [(1, 22)]

@@ -40,9 +40,11 @@ SNAPSHOT_HINTS = dlt.mark.make_hints(         # card fields: one row per listing
 
 
 @dlt.source(name="autoplius")
-def autoplius_source(job_run_id: str, pages=None, details_todo=None, details_stats=None):
+def autoplius_source(job_run_id: str, pages=None, details_todo=None, details_stats=None, details_features=None):
     """pages: (make_id, model_id, page_nr) list for listing_urls; None = every page.
-    details_todo: (listing_id, url) list for listing_details; details_stats: Counter of outcomes, filled as it runs."""
+    details_todo: (listing_id, url) list for listing_details; details_stats: Counter of outcomes, filled as it runs.
+    details_features: dict filled with {listing_id: [{group, name}, ...]} for every ok page; the caller writes
+    them to features/listing_features (functions/autoplius_db.write_listing_features), not through dlt."""
 
     @dlt.resource(name="lookup_values", write_disposition="replace")
     def lookup_values():
@@ -107,6 +109,9 @@ def autoplius_source(job_run_id: str, pages=None, details_todo=None, details_sta
                 continue
             parsed = dict(parsed)
             phone = parsed.pop("phone", None)
+            features = parsed.pop("features", [])
+            if details_features is not None:
+                details_features[listing_id] = features
             yield {"listing_id": listing_id, **parsed, "fetched_at": fetched_at}
             if phone:
                 yield dlt.mark.with_hints(

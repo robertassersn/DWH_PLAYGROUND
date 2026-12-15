@@ -1,4 +1,5 @@
 import dlt
+import pytest
 
 import autoplius_claude as ac
 import autoplius_runs as runs
@@ -36,14 +37,24 @@ def test_resource_rows_per_outcome(monkeypatch, tmp_path):
 
 def test_details_land_in_columns_and_child_tables(monkeypatch, tmp_path):
     monkeypatch.setattr(ac.api, "iter_details", fake_iter({1: (200, "ok", PARSED)}))
-    counts, schema = normalized(ac.autoplius_source("j", details_todo=[(1, "u1")]).with_resources("listing_details"), tmp_path)
-    assert counts["listing_details__features"] == 1
+    features = {}
+    source = ac.autoplius_source("j", details_todo=[(1, "u1")], details_features=features)
+    counts, schema = normalized(source.with_resources("listing_details"), tmp_path)
+    assert "listing_details__features" not in counts                # features go to listing_features, not dlt
+    assert features == {1: [{"group": "Saugumas", "name": "ABS"}]}
     assert counts["listing_details__other_params"] == 1
     columns = schema.get_table_columns("listing_details")
     assert columns["mileage_km"]["data_type"] == "bigint" and columns["colour"]["data_type"] == "text"
     json_columns = [(t, c) for t in schema.data_table_names() for c, col in schema.get_table_columns(t).items()
                     if col.get("data_type") == "json"]
     assert json_columns == []
+
+
+@pytest.fixture(autouse=True)
+def written_features(monkeypatch):
+    written = []
+    monkeypatch.setattr(runs.db, "write_listing_features", lambda f, schema="autoplius": written.append(dict(f)))
+    return written
 
 
 class FakePipeline:
@@ -67,6 +78,15 @@ def test_run_caps_requests_and_chunks(monkeypatch):
     assert asked["limit"] == 700
     assert len(pipeline.runs) == 4
     assert left == 300
+
+
+def test_run_writes_features_per_chunk(monkeypatch, written_features):
+    monkeypatch.setattr(runs.db, "get_detail_todo", lambda limit=None, schema="autoplius": [(1, "u1"), (2, "u2"), (3, "u3")])
+    monkeypatch.setattr(runs.db, "count_detail_todo", lambda schema="autoplius": 0)
+    monkeypatch.setattr(runs.api, "iter_details",
+                        lambda t, **kw: iter([(lid, 404, "gone", None) if lid == 2 else (lid, 200, "ok", PARSED) for lid, _ in t]))
+    runs.run_listing_details(FakePipeline(), max_requests=3, chunk_size=2)
+    assert [sorted(w) for w in written_features] == [[1], [3]]
 
 
 def test_run_stops_when_too_many_empty_pages(monkeypatch):

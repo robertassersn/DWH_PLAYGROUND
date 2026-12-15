@@ -72,9 +72,11 @@ def run_listing_details(pipeline, max_requests=MAX_DETAILS_PER_RUN, chunk_size=C
     log.info("Detail run: %d listings this run (%d waiting in total)", len(todo), db.count_detail_todo())
     totals, blocked_before = Counter(), api.limiter.blocked_seconds
     for start in range(0, len(todo), chunk_size):
-        chunk, stats = todo[start:start + chunk_size], Counter()
-        source = autoplius_source(job_run_id=new_job_run_id(), details_todo=chunk, details_stats=stats)
+        chunk, stats, features = todo[start:start + chunk_size], Counter(), {}
+        source = autoplius_source(job_run_id=new_job_run_id(), details_todo=chunk, details_stats=stats,
+                                  details_features=features)
         pipeline.run(source.with_resources("listing_details"))
+        db.write_listing_features(features)
         totals.update(stats)
         log.info("Detail chunk loaded: %d/%d (%s)", start + len(chunk), len(todo), dict(stats))
         for outcome in ("parse_empty", "error"):
