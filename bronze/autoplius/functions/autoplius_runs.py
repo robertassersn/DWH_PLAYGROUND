@@ -26,7 +26,7 @@ SEARCH_EVERY_HOURS = 24      # a new search pass starts this long after the last
 
 
 def run_listing_urls(pipeline, chunk_size=CHUNK_PAGES, max_pages=None, new_job=False):
-    """Resumable listing_urls job.
+    """Resumable listing_urls (search) job.
 
     Pages are loaded in chunks, so whatever finished is already in Postgres if
     the run stops (Ctrl+C, crash, Cloudflare). Running again continues the
@@ -34,9 +34,11 @@ def run_listing_urls(pipeline, chunk_size=CHUNK_PAGES, max_pages=None, new_job=F
     the previous one has no pages left or has been idle for RESUME_WITHIN_HOURS.
 
     max_pages caps one run: Cloudflare allows roughly 800 requests per IP before
-    blocking, so a full job is spread over several runs about an hour apart.
-    new_job=True always starts a fresh job.
+    blocking, so a full job is spread over several runs. new_job=True always starts a fresh job.
     Returns the number of pages still left in the job.
+
+    Used by: main() in this file, the search task in airflow/dags/autoplius_dag.py (700-page budget) and
+    the refresh_search task in airflow/dags/autoplius_search_refresh_dag.py (no cap).
     """
     pages = api.listing_pages(db.get_models_with_listings())
     job_run_id = None if new_job else db.get_latest_job_run_id(max_age_hours=RESUME_WITHIN_HOURS)
@@ -62,11 +64,15 @@ def run_listing_urls(pipeline, chunk_size=CHUNK_PAGES, max_pages=None, new_job=F
 
 
 def run_listing_details(pipeline, max_requests=MAX_DETAILS_PER_RUN, chunk_size=CHUNK_DETAILS):
-    """Fetch listing pages that have no ok/gone fetch yet, newest first, at most max_requests per run.
+    """Fetch listing pages from db.get_detail_todo() (new listings first, then the description backfill),
+    at most max_requests per run, in chunks of chunk_size.
 
-    Each chunk is committed on its own, so a stop loses at most one chunk; running again
-    resumes from listing_detail_fetches. Stops early if a chunk has too many empty pages.
+    Each chunk is one pipeline.run (listing_details, listing_detail_fetches, listing_phones, other_params)
+    followed by db.write_listing_features, so a stop loses at most one chunk; running again resumes from
+    listing_detail_fetches. Stops early if a chunk has too many empty or failed pages.
     Returns the number of listings still left.
+
+    Used by: main() in this file and the details task in airflow/dags/autoplius_dag.py.
     """
     todo = db.get_detail_todo(limit=max_requests)
     log.info("Detail run: %d listings this run (%d waiting in total)", len(todo), db.count_detail_todo())
@@ -98,6 +104,8 @@ def choose_step(search_pages_left, hours_since_search, details_left):
 
     An unfinished search job comes first. Once it is done, detail pages get the runs until
     the next daily search pass is due (SEARCH_EVERY_HOURS after the last search page).
+
+    Used by: main() in this file and the choose_step task in airflow/dags/autoplius_dag.py; tests/test_run_details.py.
     """
     if search_pages_left > 0:
         return "search"
@@ -107,7 +115,10 @@ def choose_step(search_pages_left, hours_since_search, details_left):
 
 
 def search_status():
-    """(pages left in the current search job, hours since its last page was fetched or None)."""
+    """(pages left in the current search job, hours since its last page was fetched or None).
+
+    Used by: main() in this file and the choose_step and search tasks in airflow/dags/autoplius_dag.py.
+    """
     job_run_id = db.get_latest_job_run_id(max_age_hours=RESUME_WITHIN_HOURS)
     if not job_run_id:
         return 0, db.hours_since_last_search_page()
@@ -117,7 +128,11 @@ def search_status():
 
 
 def main():
-    """One hourly run: search pages or listing pages, then phone cleanup and the view."""
+    """One run without Airflow: pick a step, do it (refreshing makes/models first when a new search job
+    starts), then purge old phone numbers. Same logic as the autoplius_hourly DAG, which calls the pieces itself.
+
+    Used by: `python bronze/autoplius/autoplius_claude.py` (its __main__) and running this file directly.
+    """
     pipeline = create_pipeline()
     pages_left, hours_since = search_status()
     step = choose_step(pages_left, hours_since, db.count_detail_todo())

@@ -9,6 +9,10 @@ log = logging.getLogger("autoplius")
 
 
 def _query(sql, params=None):
+    """Run a read query on the dlt Postgres destination and return all rows as tuples.
+
+    Used by: every reader in this file; tests/test_db_todo.py.
+    """
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params)
@@ -16,6 +20,12 @@ def _query(sql, params=None):
 
 
 def get_make_ids():
+    """Every make id from autoplius.lookup_values, ascending (as strings, as stored).
+
+    Used by: the vehicle_models resource in autoplius_claude.py (one models request per make), and
+    autoplius_runs.main / the search task in airflow/dags/autoplius_dag.py (to subtract those requests
+    from the run's budget).
+    """
     rows = _query("""
         select id
         from autoplius.lookup_values
@@ -26,6 +36,11 @@ def get_make_ids():
 
 
 def _connect():
+    """A new psycopg2 connection using dlt's destination.postgres.credentials (secrets.toml).
+    As a context manager it commits on success and rolls back on error; it does not close.
+
+    Used by: _query, _execute and write_listing_features in this file.
+    """
     creds = dlt.secrets["destination.postgres.credentials"]
     return psycopg2.connect(
         host=creds["host"],
@@ -37,7 +52,10 @@ def _connect():
 
 
 def _execute(sql, params=None):
-    """Run a write statement and commit; returns the affected row count."""
+    """Run a write statement and commit; returns the affected row count.
+
+    Used by: purge_old_phones and drop_listing_details_view in this file; tests/test_db_todo.py (fixtures).
+    """
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params)
@@ -45,6 +63,10 @@ def _execute(sql, params=None):
 
 
 def _table_exists(table, schema="autoplius"):
+    """True if schema.table exists, so readers work before the first load created it.
+
+    Used by: most readers in this file; tests/test_db_todo.py.
+    """
     return _query("select to_regclass(%s) is not null", (f"{schema}.{table}",))[0][0]
 
 
@@ -53,6 +75,8 @@ def get_latest_job_run_id(max_age_hours=None):
 
     With max_age_hours, a job whose last page was fetched longer ago than
     that counts as finished (None is returned), so a fresh job starts.
+
+    Used by: autoplius_runs.run_listing_urls (resume or start a job) and autoplius_runs.search_status.
     """
     if not _table_exists("listing_pages"):
         return None
@@ -71,14 +95,20 @@ def get_latest_job_run_id(max_age_hours=None):
 
 
 def hours_since_last_search_page():
-    """Hours since the newest listing_pages row was fetched, or None before the first search job."""
+    """Hours since the newest listing_pages row was fetched, or None before the first search job.
+
+    Used by: autoplius_runs.search_status, which feeds choose_step's "daily search due" check.
+    """
     if not _table_exists("listing_pages"):
         return None
     return _query("select extract(epoch from now() - max(fetched_at)) / 3600 from autoplius.listing_pages")[0][0]
 
 
 def get_done_pages(job_run_id):
-    """{(make_id, model_id, page_nr)} already loaded for this job."""
+    """{(make_id, model_id, page_nr)} already loaded for this job.
+
+    Used by: autoplius_runs.run_listing_urls and autoplius_runs.search_status (pages left in the job).
+    """
     if not job_run_id or not _table_exists("listing_pages"):
         return set()
     rows = _query("""
@@ -90,7 +120,11 @@ def get_done_pages(job_run_id):
 
 
 def get_models_with_listings():
-    """(make_id, model_id, listing_count) for every model that has listings; badge is the live count."""
+    """(make_id, model_id, listing_count) for every model that has listings; badge is the live count.
+
+    Used by: autoplius_runs.run_listing_urls, autoplius_runs.search_status, and the listing_urls resource
+    in autoplius_claude.py (all via api.listing_pages, to know how many search pages each model has).
+    """
     return _query("""
         select make_id, id, badge
         from autoplius.vehicle_models
@@ -100,6 +134,10 @@ def get_models_with_listings():
 
 
 def _column_exists(table, column, schema="autoplius"):
+    """True if schema.table has the column (e.g. listing_details.description before its first load).
+
+    Used by: _detail_todo_parts() in this file.
+    """
     return _query("""select exists (select 1 from information_schema.columns
                                      where table_schema = %s and table_name = %s and column_name = %s)""",
                   (schema, table, column))[0][0]
@@ -111,6 +149,8 @@ def _detail_todo_parts(schema):
     New: no ok or gone fetch yet. Backfill: loaded before descriptions were collected
     (listing_details.description is null, or the column doesn't exist yet) and not gone since.
     new_first sorts new listings before the backfill.
+
+    Used by: get_detail_todo and _detail_todo_sql in this file, so the list and the count always agree.
     """
     latest = f"u.job_run_id = (select max(job_run_id) from {schema}.listing_urls)"
     if not _table_exists("listing_detail_fetches", schema):
@@ -127,12 +167,19 @@ def _detail_todo_parts(schema):
 
 
 def _detail_todo_sql(schema, select):
+    """'select <select> from listing_urls u where <detail todo condition>'.
+
+    Used by: count_detail_todo() in this file.
+    """
     where, _ = _detail_todo_parts(schema)
     return f"select {select} from {schema}.listing_urls u where {where}"
 
 
 def get_detail_todo(limit=None, schema="autoplius"):
-    """(listing_id, url) still needing a detail fetch: new listings first, then the description backfill, newest first."""
+    """(listing_id, url) still needing a detail fetch: new listings first, then the description backfill, newest first.
+
+    Used by: autoplius_runs.run_listing_details (limit = the run's request budget); tests.
+    """
     if not _table_exists("listing_urls", schema):
         return []
     where, new_first = _detail_todo_parts(schema)
@@ -144,6 +191,11 @@ def get_detail_todo(limit=None, schema="autoplius"):
 
 
 def count_detail_todo(schema="autoplius"):
+    """How many listings get_detail_todo() would return without a limit.
+
+    Used by: autoplius_runs.run_listing_details (log lines and its return value), autoplius_runs.main and the
+    choose_step task in airflow/dags/autoplius_dag.py (details or idle); tests.
+    """
     if not _table_exists("listing_urls", schema):
         return 0
     return _query(_detail_todo_sql(schema, "count(*)"))[0][0]
@@ -169,7 +221,10 @@ def write_listing_features(features_by_listing, schema="autoplius"):
 
     features_by_listing: {listing_id: [{"group", "name"}, ...]} for listings whose page loaded (an empty
     list clears the listing). Names map to the site's feature ids from lookup_values; a name not in it gets
-    an id from NEW_FEATURE_ID_FROM up. One transaction. Returns rows written.
+    an id from NEW_FEATURE_ID_FROM up. Creates the tables if missing. One transaction. Returns rows written.
+
+    Used by: autoplius_runs.run_listing_details, after each chunk's pipeline.run (the listing_details resource
+    collects the features instead of yielding them to dlt); tests/test_db_todo.py.
     """
     if not features_by_listing:
         return 0
@@ -211,6 +266,8 @@ def purge_old_phones(days=PHONE_RETENTION_DAYS, schema="autoplius"):
 
     Gone = last seen in a search pass (listing_urls.extracted_at) more than `days` ago,
     or a 'gone' detail fetch more than `days` ago.
+
+    Used by: autoplius_runs.main and the purge_old_phones task in airflow/dags/autoplius_dag.py (end of every run).
     """
     if not _table_exists("listing_phones", schema):
         return 0
@@ -230,5 +287,8 @@ def purge_old_phones(days=PHONE_RETENTION_DAYS, schema="autoplius"):
 
 
 def drop_listing_details_view(schema="autoplius"):
-    """listing_details now has typed columns; the old view that typed the params json is gone."""
+    """Drop the old listing_details_vw view (it typed the params json; listing_details has typed columns now).
+
+    Used by: nothing in the pipeline any more (the view is already gone); kept for tests/test_db_todo.py.
+    """
     _execute(f"drop view if exists {schema}.listing_details_vw")

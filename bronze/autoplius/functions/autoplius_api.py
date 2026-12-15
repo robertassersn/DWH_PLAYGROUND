@@ -43,6 +43,10 @@ MAX_BLOCK = 4 * 3600         # give up on a page after this; the job resumes on 
 # ---------- HTTP plumbing ----------
 
 def is_retryable(error):
+    """True for errors worth retrying: connection errors, timeouts, 429 and 5xx responses.
+
+    Used by: the @retry decorator on get() in this file.
+    """
     if isinstance(error, (requests.ConnectionError, requests.Timeout)):
         return True
     if isinstance(error, requests.HTTPError):
@@ -53,9 +57,17 @@ def is_retryable(error):
 
 class RateLimiter:
     """Shared across worker threads: spaces request starts evenly, and tracks
-    whether Cloudflare is currently blocking us (429)."""
+    whether Cloudflare is currently blocking us (429).
+
+    Used by: the module-level `limiter` in this file (get, _wait_out_block); autoplius_runs.run_listing_details
+    reads limiter.blocked_seconds for its run summary.
+    """
 
     def __init__(self, per_second: float):
+        """Set the pace (per_second requests) and start in the not-blocked state.
+
+        Used by: the module-level `limiter = RateLimiter(REQUESTS_PER_SECOND)` in this file.
+        """
         self.interval = 1.0 / per_second
         self.next_slot = 0.0
         self.lock = threading.Lock()
@@ -66,6 +78,10 @@ class RateLimiter:
         self.blocked_seconds = 0.0             # total time spent blocked, for run summaries
 
     def wait(self):
+        """Sleep until this thread's next request slot, so all threads together stay at per_second.
+
+        Used by: get() in this file, before every normal (not probe) request.
+        """
         with self.lock:
             now = time.monotonic()
             slot = max(now, self.next_slot)
@@ -73,6 +89,10 @@ class RateLimiter:
         time.sleep(max(0.0, slot - now))
 
     def on_blocked(self):
+        """Record the start of a 429 block (once per block) and log the probe schedule.
+
+        Used by: get() in this file when a response is 429.
+        """
         with self.lock:
             if self.blocked_at is None:
                 self.blocked_at, self.probes = time.monotonic(), 0
@@ -81,6 +101,10 @@ class RateLimiter:
                             QUIET_FIRST // 60, PROBE_GAP // 60, BACKOFF_AFTER)
 
     def on_unblocked(self):
+        """Record the end of a block: add its length to blocked_seconds and log it.
+
+        Used by: _wait_out_block() in this file when a probe gets a non-429 response.
+        """
         with self.lock:
             if self.blocked_at is not None:
                 blocked = time.monotonic() - self.blocked_at
@@ -94,6 +118,10 @@ _thread_local = threading.local()
 
 
 def _session():
+    """This thread's requests.Session with HEADERS set; one per thread, reused for keep-alive.
+
+    Used by: get() and _wait_out_block() in this file.
+    """
     if not hasattr(_thread_local, "session"):
         _thread_local.session = requests.Session()
         _thread_local.session.headers.update(HEADERS)
@@ -102,7 +130,10 @@ def _session():
 
 def _probe_gap(probes_done):
     """Seconds to wait before the next probe, given how many probes of this block were still blocked:
-    QUIET_FIRST, then PROBE_GAP for the first BACKOFF_AFTER probes, then doubling up to MAX_PROBE_GAP."""
+    QUIET_FIRST, then PROBE_GAP for the first BACKOFF_AFTER probes, then doubling up to MAX_PROBE_GAP.
+
+    Used by: _wait_out_block() in this file (the wait and its log message).
+    """
     if probes_done == 0:
         return QUIET_FIRST
     if probes_done < BACKOFF_AFTER:
@@ -112,7 +143,11 @@ def _probe_gap(probes_done):
 
 def _wait_out_block(url):
     """Called while blocked: one thread at a time re-sends its own request on the
-    _probe_gap() schedule; returns its response once the block has lifted."""
+    _probe_gap() schedule; returns its response once the block has lifted, or None if another
+    thread saw it lift first. Raises RuntimeError after MAX_BLOCK.
+
+    Used by: get() in this file.
+    """
     with limiter.probe_lock:
         while limiter.blocked_at is not None:
             if time.monotonic() - limiter.blocked_at > MAX_BLOCK:
@@ -139,6 +174,13 @@ def _wait_out_block(url):
     reraise=True,
 )
 def get(url):
+    """GET a url at the shared pace and return the response; raises HTTPError for 4xx/5xx.
+
+    A 429 starts a block: all threads wait in _wait_out_block() until a probe gets through.
+    Connection errors and 5xx are retried 4 times with exponential backoff.
+
+    Used by: every fetch_* function in this file (lookup values, models, search pages, listing pages).
+    """
     while True:
         response = _wait_out_block(url) if limiter.blocked_at is not None else None
         if response is None:
@@ -154,7 +196,11 @@ def get(url):
 # ---------- endpoints ----------
 
 def fetch_lookup_values():
-    """Filter dictionaries (makes, fuel types, colours, ...) as {"key": field, **option} rows, grouped per field."""
+    """Filter dictionaries (makes, fuel types, colours, features, ...) as {"key": field, **option} rows,
+    yielded as one list per field.
+
+    Used by: the lookup_values resource in autoplius_claude.py (loads autoplius.lookup_values).
+    """
     # Fix the raw "&" (e.g. "Lynk & Co"), otherwise parsing fails
     xml_text = re.sub(r"&(?!#?\w+;)", "&amp;", get(LOOKUP_URL).text)
     data = xmltodict.parse(xml_text)["integration"]["response"]
@@ -166,17 +212,28 @@ def fetch_lookup_values():
 
 
 def fetch_models(make_id):
+    """The site's model list for one make (JSON: id, title, badge = live listing count, ...).
+
+    Used by: the vehicle_models resource in autoplius_claude.py (loads autoplius.vehicle_models).
+    """
     return get(MODELS_URL.format(make_id=make_id)).json()
 
 
 def fetch_listing_page(make_id, model_id, page_nr):
-    """Card dicts (see autoplius_parse.parse_cards) for each regular result card on one search page."""
+    """Card dicts (see autoplius_parse.parse_cards) for each regular result card on one search page.
+
+    Used by: iter_listing_pages() in this file.
+    """
     html = get(SEARCH_URL.format(make_id=make_id, model_id=model_id, page_nr=page_nr)).text
     return parse_cards(html)
 
 
 def listing_pages(models):
-    """(make_id, model_id, page_nr) for every search page, from (make_id, model_id, listing_count)."""
+    """(make_id, model_id, page_nr) for every search page, from (make_id, model_id, listing_count).
+
+    Used by: autoplius_runs.run_listing_urls and autoplius_runs.search_status (which pages a search job has),
+    and the listing_urls resource in autoplius_claude.py when no page list is given.
+    """
     return [
         (make_id, model_id, page_nr)
         for make_id, model_id, count in models
@@ -185,7 +242,11 @@ def listing_pages(models):
 
 
 def iter_listing_pages(pages, max_workers=LISTING_WORKERS):
-    """Fetch pages concurrently; yield (page, items) as each finishes. Failed pages are logged and skipped."""
+    """Fetch search pages concurrently; yield (page, cards) as each finishes. Failed pages are logged and skipped,
+    so they stay out of listing_pages and the next run of the job fetches them again.
+
+    Used by: the listing_urls resource in autoplius_claude.py.
+    """
     log.info("Fetching %d search pages with %d workers", len(pages), max_workers)
     failed = 0
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -211,7 +272,10 @@ def fetch_detail(listing_id, url):
     """(http_status, outcome, parsed) for one listing page; outcome is ok | gone | parse_empty | error.
 
     gone: 404/410, or a redirect to a page that is not this listing (sold or removed).
-    error: anything get() still raises after its retries (5xx, network, a block over MAX_BLOCK).
+    error: anything get() still raises after its retries (5xx, network, a block over MAX_BLOCK),
+    or a parse exception. parsed is parse_detail()'s dict for ok, else None.
+
+    Used by: iter_details() in this file.
     """
     try:
         response = get(url)
@@ -232,7 +296,10 @@ def fetch_detail(listing_id, url):
 
 
 def iter_details(todo, max_workers=LISTING_WORKERS):
-    """Fetch (listing_id, url) pairs concurrently; yield (listing_id, status, outcome, parsed) as each finishes."""
+    """Fetch (listing_id, url) pairs concurrently; yield (listing_id, status, outcome, parsed) as each finishes.
+
+    Used by: the listing_details resource in autoplius_claude.py.
+    """
     log.info("Fetching %d listing pages with %d workers", len(todo), max_workers)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {pool.submit(fetch_detail, lid, url): lid for lid, url in todo}

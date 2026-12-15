@@ -10,16 +10,28 @@ KW_RE = re.compile(r"(\d+)\s*kW")
 
 
 def _text(node):
+    """Visible text of a BeautifulSoup node with whitespace collapsed, or None for a missing node.
+
+    Used by: parse_cards, _detail_params, _features and parse_detail in this file.
+    """
     return " ".join(node.get_text(" ").split()) if node else None
 
 
 def _int(text):
+    """All digits in the text as one int ('12 500 €' -> 12500), or None if there are none.
+
+    Used by: _card_params and parse_cards (prices, mileage) and parse_detail (price) in this file.
+    """
     digits = re.sub(r"\D", "", text or "")
     return int(digits) if digits else None
 
 
 def _card_params(spans):
-    """Card parameter spans carry no labels; classify each by its content."""
+    """Card parameter spans carry no labels; classify each by its content into fuel, gearbox,
+    engine_l, power_kw, mileage_km and city.
+
+    Used by: parse_cards() in this file.
+    """
     out = dict(fuel=None, gearbox=None, engine_l=None, power_kw=None, mileage_km=None, city=None)
     for text in spans:
         if text.endswith("km"):
@@ -38,7 +50,11 @@ def _card_params(spans):
 
 
 def parse_cards(html):
-    """One dict per regular result card (promoted announcement-top-item cards are skipped)."""
+    """One dict per regular result card on a search page (promoted announcement-top-item cards are skipped):
+    listing_id, url, title, price, year, body type, card parameters, badges and dealer_slug.
+
+    Used by: autoplius_api.fetch_listing_page (rows of autoplius.listing_urls); tests/test_parse_cards.py.
+    """
     soup = BeautifulSoup(html, "html.parser")
     cards = []
     for a in soup.select("a.announcement-item"):
@@ -74,7 +90,10 @@ NUMBER_RE = re.compile(r"\d[\d\s]*(?:[.,]\d+)?")
 
 
 def _number(text):
-    """First number in the text: '84 917 km' -> 84917, '173.04 €' -> 173.04, '~ 116 g/km' -> 116."""
+    """First number in the text: '84 917 km' -> 84917, '173.04 €' -> 173.04, '~ 116 g/km' -> 116.
+
+    Used by: _as_int and _as_float in this file.
+    """
     match = NUMBER_RE.search(text or "")
     if not match:
         return None
@@ -83,17 +102,28 @@ def _number(text):
 
 
 def _as_int(text):
+    """_number() as an int, or None.
+
+    Used by: PARAM_COLUMNS converters in this file (mileage, seats, CO2, weights, range).
+    """
     value = _number(text)
     return int(value) if value is not None else None
 
 
 def _as_float(text):
+    """_number() as a float, or None.
+
+    Used by: PARAM_COLUMNS converters in this file (battery_kwh, registration_fee_eur).
+    """
     value = _number(text)
     return float(value) if value is not None else None
 
 
 def _engine(text):
-    """'1998 cm³, 150 AG (110kW)' -> engine_cc, power_hp, power_kw."""
+    """'1998 cm³, 150 AG (110kW)' -> engine_cc, power_hp, power_kw.
+
+    Used by: _detail_params() in this file, for the "Variklis" row.
+    """
     cc, hp, kw = re.search(r"(\d+)\s*cm", text), re.search(r"(\d+)\s*AG", text), re.search(r"(\d+)\s*kW", text)
     return {"engine_cc": int(cc.group(1)) if cc else None,
             "power_hp": int(hp.group(1)) if hp else None,
@@ -128,7 +158,10 @@ PARAM_COLUMNS = {
 
 
 def normalize_phone(raw):
-    """'tel:+370 634 64668' -> '+37063464668'; None unless 8 to 15 digits."""
+    """'tel:+370 634 64668' -> '+37063464668'; None unless 8 to 15 digits.
+
+    Used by: parse_detail() in this file (the call button's tel: link); tests/test_parse_detail.py.
+    """
     digits = re.sub(r"\D", "", raw or "")
     return "+" + digits if 8 <= len(digits) <= 15 else None
 
@@ -137,7 +170,10 @@ def _detail_params(soup):
     """Typed columns from the parameter rows, plus [{label, value}] for labels not in PARAM_COLUMNS.
 
     A row without a label continues the row above it (e.g. "Įkraunamas (Plug-in)" under fuel)
-    and goes to <column>_detail. Returns (columns, other) or (None, None) when there are no labelled rows.
+    and goes to <column>_detail. VIN, SDK and the history link (SKIP_LABELS) are never kept.
+    Returns (columns, other) or (None, None) when there are no labelled rows.
+
+    Used by: parse_detail() in this file.
     """
     columns, other, last, seen = {}, [], None, False
     for row in soup.select(".parameter-row"):
@@ -163,7 +199,11 @@ def _detail_params(soup):
 
 
 def _features(soup):
-    """[{group, name}] from the equipment lists, e.g. {"group": "Salonas", "name": "Šildomos sėdynės"}."""
+    """[{group, name}] from the equipment lists, e.g. {"group": "Salonas", "name": "Šildomos sėdynės"}.
+
+    Used by: parse_detail() in this file; the result ends up in autoplius.listing_features via
+    autoplius_db.write_listing_features.
+    """
     features = []
     for row in soup.select(".feature-row"):
         group = _text(row.select_one(".feature-label"))
@@ -177,7 +217,10 @@ TEXT_PHONE_RE = re.compile(r"(?<![\d+])(?:\+\s*370|370|8)(?:[\s\-().]*\d){7,8}(?
 
 def _description(soup):
     """The seller's free text, line breaks kept, phone numbers replaced by [phone] (numbers live only in
-    listing_phones); "" when the page has no description, so the backfill knows the page was read."""
+    listing_phones); "" when the page has no description, so the backfill knows the page was read.
+
+    Used by: parse_detail() in this file; tests/test_parse_detail.py.
+    """
     node = soup.select_one(".announcement-description")
     if node is None:
         return ""
@@ -189,7 +232,15 @@ def _description(soup):
 
 
 def parse_detail(html):
-    """Flat columns from a listing page (lists become dlt child tables), or None when it has no labelled parameter rows."""
+    """Everything we keep from one listing page as a dict, or None when it has no labelled parameter rows
+    (fetch_detail then records parse_empty).
+
+    Keys: the typed parameter columns, other_params (list: dlt child table), features (list: written to
+    listing_features by the job, not dlt), price, seller fields, description and phone (split off into
+    listing_phones by the listing_details resource).
+
+    Used by: autoplius_api.fetch_detail; tests/test_parse_detail.py and tests/test_fetch_detail.py.
+    """
     soup = BeautifulSoup(html, "html.parser")
     columns, other = _detail_params(soup)
     if columns is None:
